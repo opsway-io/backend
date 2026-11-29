@@ -586,6 +586,8 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 	downOkKey := fmt.Sprintf("monitor:%d:down_ok_count", m.ID)
 	anomalyFailKey := fmt.Sprintf("monitor:%d:anomaly_fail_count", m.ID)
 	anomalyOkKey := fmt.Sprintf("monitor:%d:anomaly_ok_count", m.ID)
+	anomalyCooldownKey := fmt.Sprintf("monitor:%d:anomaly_cooldown", m.ID)
+	anomalyLockKey := fmt.Sprintf("monitor:%d:anomaly_incident_lock", m.ID)
 
 	if targetDown {
 		rc.Del(ctx, downOkKey)
@@ -658,20 +660,27 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 				}
 			}
 
-			if !hasOpenAnomalyIncident && anomalyFailCount >= 3 {
-				l.WithField("consecutive_anomalies", anomalyFailCount).Info("confirmed anomaly streak, triggering incident")
-				desc := formatAnomalyDescription(m, res, anomalyResp)
-				anomalyIncidents := []entities.Incident{{
-					MonitorID:   &m.ID,
-					TeamID:      m.TeamID,
-					Title:       "Anomaly Detected",
-					Description: &desc,
-					Occurrences: 1,
-				}}
-				if err := i.Create(ctx, &anomalyIncidents); err != nil {
-					l.WithError(err).Error("failed to trigger anomaly incident")
-				} else if len(anomalyIncidents) > 0 && anomalyIncidents[0].ID != 0 {
-					_ = i.CreateOccurrence(ctx, &entities.IncidentOccurrence{IncidentID: anomalyIncidents[0].ID, CreatedAt: time.Now()})
+			if !hasOpenAnomalyIncident && anomalyFailCount >= forecasterConfig.streakThreshold() {
+				inCooldown, _ := rc.Exists(ctx, anomalyCooldownKey).Result()
+				if inCooldown > 0 {
+					l.WithField("consecutive_anomalies", anomalyFailCount).Info("anomaly streak detected during post-resolution cooldown, suppressing new incident")
+				} else if locked, _ := rc.SetNX(ctx, anomalyLockKey, "1", 30*time.Second).Result(); !locked {
+					l.Debug("anomaly incident creation already in progress on another worker, skipping duplicate")
+				} else {
+					l.WithField("consecutive_anomalies", anomalyFailCount).Info("confirmed anomaly streak, triggering incident")
+					desc := formatAnomalyDescription(m, res, anomalyResp)
+					anomalyIncidents := []entities.Incident{{
+						MonitorID:   &m.ID,
+						TeamID:      m.TeamID,
+						Title:       "Anomaly Detected",
+						Description: &desc,
+						Occurrences: 1,
+					}}
+					if err := i.Create(ctx, &anomalyIncidents); err != nil {
+						l.WithError(err).Error("failed to trigger anomaly incident")
+					} else if len(anomalyIncidents) > 0 && anomalyIncidents[0].ID != 0 {
+						_ = i.CreateOccurrence(ctx, &entities.IncidentOccurrence{IncidentID: anomalyIncidents[0].ID, CreatedAt: time.Now()})
+					}
 				}
 			} else if hasOpenAnomalyIncident {
 				for _, inc := range *openIncidents {
@@ -690,17 +699,23 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 			rc.Del(ctx, anomalyFailKey)
 			anomalyOkCount, _ := rc.Incr(ctx, anomalyOkKey).Result()
 			rc.Expire(ctx, anomalyOkKey, 30*time.Minute)
-			if openIncidents != nil && anomalyOkCount >= 3 {
+			if openIncidents != nil && anomalyOkCount >= forecasterConfig.resolveThreshold() {
+				resolvedAny := false
 				for _, inc := range *openIncidents {
 					if inc.Title == "Anomaly Detected" && !inc.Resolved {
-						l.Info("response time stayed within normal baseline for 3 consecutive checks, resolving open Anomaly Detected incident")
+						l.WithField("consecutive_normal", anomalyOkCount).Info("response time stayed within normal baseline, resolving open Anomaly Detected incident")
 						inc.Incident.Resolved = true
 						now := time.Now()
 						inc.Incident.ResolvedAt = &now
 						if err := i.Update(ctx, &inc.Incident); err != nil {
 							l.WithError(err).Error("failed to resolve anomaly incident")
+						} else {
+							resolvedAny = true
 						}
 					}
+				}
+				if resolvedAny {
+					rc.Set(ctx, anomalyCooldownKey, "1", forecasterConfig.cooldownDuration())
 				}
 			}
 		}
@@ -945,7 +960,7 @@ func checkAnomaly(ctx context.Context, cfg ForecasterConfig, teamID uint, monito
 		return nil, nil
 	}
 
-	reqBody := fmt.Sprintf(`{"team_id": %d, "monitor_id": %d, "timings": [{"response_time": %f, "dns_lookup": %f, "tcp_connection": %f, "tls_handshake": %f, "server_processing": %f, "content_transfer": %f}]}`,
+	reqBody := fmt.Sprintf(`{"team_id": %d, "monitor_id": %d, "timings": [{"response_time": %f, "dns_lookup": %f, "tcp_connection": %f, "tls_handshake": %f, "server_processing": %f, "content_transfer": %f, "created_at": "%s"}]}`,
 		teamID,
 		monitorID,
 		float64(res.Timing.Phases.Total.Milliseconds()),
@@ -954,6 +969,7 @@ func checkAnomaly(ctx context.Context, cfg ForecasterConfig, teamID uint, monito
 		float64(res.Timing.Phases.TLSHandshake.Milliseconds()),
 		float64(res.Timing.Phases.ServerProcessing.Milliseconds()),
 		float64(res.Timing.Phases.ContentTransfer.Milliseconds()),
+		time.Now().UTC().Format(time.RFC3339),
 	)
 
 	req, err := xhttp.NewRequestWithContext(ctx, xhttp.MethodPost, cfg.URL, strings.NewReader(reqBody))

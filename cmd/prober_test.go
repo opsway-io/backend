@@ -170,3 +170,19 @@ func TestTriggerIncident_UsesMonitorIDWhenAssertionMonitorIDIsZero(t *testing.T)
 	err := triggerIncident(context.Background(), m, res, &failed, mockIncidentSvc)
 	assert.NoError(t, err)
 }
+
+func TestForecasterConfig_DefaultsAndOverrides(t *testing.T) {
+	defaultCfg := ForecasterConfig{}
+	assert.Equal(t, int64(5), defaultCfg.streakThreshold())
+	assert.Equal(t, int64(5), defaultCfg.resolveThreshold())
+	assert.Equal(t, 15*time.Minute, defaultCfg.cooldownDuration())
+
+	customCfg := ForecasterConfig{
+		AnomalyStreakThreshold:  7,
+		AnomalyResolveThreshold: 4,
+		AnomalyCooldownSeconds:  600,
+	}
+	assert.Equal(t, int64(7), customCfg.streakThreshold())
+	assert.Equal(t, int64(4), customCfg.resolveThreshold())
+	assert.Equal(t, 10*time.Minute, customCfg.cooldownDuration())
+}

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"strings"
+	"time"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/mcuadros/go-defaults"
@@ -78,8 +79,32 @@ type AgentRunnerConfig struct {
 }
 
 type ForecasterConfig struct {
-	Enabled bool   `mapstructure:"enabled" default:"false"`
-	URL     string `mapstructure:"url" default:"http://forecaster-api:8000/predict"`
+	Enabled                 bool   `mapstructure:"enabled" default:"false"`
+	URL                     string `mapstructure:"url" default:"http://forecaster-api:8000/predict"`
+	AnomalyStreakThreshold  int64  `mapstructure:"anomaly_streak_threshold" default:"5"`
+	AnomalyResolveThreshold int64  `mapstructure:"anomaly_resolve_threshold" default:"5"`
+	AnomalyCooldownSeconds  int    `mapstructure:"anomaly_cooldown_seconds" default:"900"`
+}
+
+func (c ForecasterConfig) streakThreshold() int64 {
+	if c.AnomalyStreakThreshold > 0 {
+		return c.AnomalyStreakThreshold
+	}
+	return 5
+}
+
+func (c ForecasterConfig) resolveThreshold() int64 {
+	if c.AnomalyResolveThreshold > 0 {
+		return c.AnomalyResolveThreshold
+	}
+	return 5
+}
+
+func (c ForecasterConfig) cooldownDuration() time.Duration {
+	if c.AnomalyCooldownSeconds > 0 {
+		return time.Duration(c.AnomalyCooldownSeconds) * time.Second
+	}
+	return 15 * time.Minute
 }
 
 type StatusPageConfig struct {

@@ -75,6 +75,9 @@ status_page:
 forecaster:
   enabled: true
   url: "http://forecaster-api:8000/predict"
+  anomaly_streak_threshold: 5
+  anomaly_resolve_threshold: 5
+  anomaly_cooldown_seconds: 900
 
 log_search:
   url: "http://log-search:8080"
