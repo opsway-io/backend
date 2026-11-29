@@ -179,6 +179,18 @@ func TestAllTemplatesRender(t *testing.T) {
 			},
 			expected: "99.9%",
 		},
+		{
+			name: "AgentActionRequiredTemplate",
+			tpl: &AgentActionRequiredTemplate{
+				Name:           "Teis",
+				ServiceName:    "payment-api",
+				RootCause:      "Database connection pool exhausted",
+				ActionCount:    1,
+				ActionsSummary: "1. [K8S_ROLLOUT_RESTART] Restart payment-api",
+				DashboardURL:   "https://my.opsway.eu/agents?tab=investigations",
+			},
+			expected: "payment-api",
+		},
 	}
 
 	for _, tc := range testCases {

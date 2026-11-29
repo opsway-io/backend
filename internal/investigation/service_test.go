@@ -7,8 +7,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/ThreeDotsLabs/watermill/message"
 	"github.com/opsway-io/backend/internal/entities"
+	"github.com/opsway-io/backend/internal/event/events"
 	"github.com/opsway-io/backend/internal/mcp"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -152,4 +155,61 @@ func TestExternalMCPDiscoveryAndCall(t *testing.T) {
 	res, err := svc.invokeAgentTool(context.Background(), 1, "ext.k8s_ops.get_pod_events", map[string]interface{}{"ns": "prod"}, routes)
 	require.NoError(t, err)
 	assert.Equal(t, "OOMKilled on container api", extractFirstText(res))
+}
+
+type recordingEventService struct {
+	published []events.Event
+}
+
+func (r *recordingEventService) Publish(ev events.Event) error {
+	r.published = append(r.published, ev)
+	return nil
+}
+
+func (r *recordingEventService) Subscribe(ctx context.Context, topic string) (<-chan *message.Message, error) {
+	return nil, nil
+}
+
+func (r *recordingEventService) Close() error { return nil }
+
+func TestPublishActionRequiredNotification(t *testing.T) {
+	evBus := &recordingEventService{}
+	svc := &serviceImpl{
+		eventService: evBus,
+		logger:       logrus.NewEntry(logrus.New()),
+	}
+
+	rootCause := "Connection pool saturated"
+	inv := &entities.IncidentInvestigation{
+		ID:               55,
+		UUID:             "inv-55",
+		TeamID:           3,
+		ServiceName:      "billing-api",
+		Status:           entities.InvestigationStatusAwaitingApproval,
+		RootCauseSummary: &rootCause,
+	}
+	actions := []entities.RemediationAction{
+		{ID: 1, Title: "Restart billing-api", ActionType: "K8S_ROLLOUT_RESTART", Status: "PENDING_APPROVAL"},
+		{ID: 2, Title: "Already done", ActionType: "CLI_COMMAND", Status: "EXECUTED"},
+	}
+
+	// Disabled config should not publish
+	svc.publishActionRequiredNotification(context.Background(), inv, actions, &entities.AgentConfig{
+		ActionNotificationEnabled:  false,
+		ActionNotificationChannels: []string{"slack"},
+	})
+	assert.Empty(t, evBus.published)
+
+	// Enabled config with channels should publish only pending actions
+	svc.publishActionRequiredNotification(context.Background(), inv, actions, &entities.AgentConfig{
+		ActionNotificationEnabled:  true,
+		ActionNotificationChannels: []string{"email", "slack"},
+	})
+	require.Len(t, evBus.published, 1)
+	emitted, ok := evBus.published[0].(events.AgentActionRequiredEvent)
+	require.True(t, ok)
+	assert.Equal(t, uint(55), emitted.InvestigationID)
+	assert.Equal(t, []string{"email", "slack"}, emitted.Channels)
+	require.Len(t, emitted.Actions, 1)
+	assert.Equal(t, "Restart billing-api", emitted.Actions[0].Title)
 }

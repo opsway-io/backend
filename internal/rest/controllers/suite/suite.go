@@ -351,23 +351,25 @@ func (h *Handlers) GetAgentConfig(c hs.AuthenticatedContext) error {
 }
 
 type PutAgentConfigRequest struct {
-	TeamID                 uint                                 `param:"teamId" validate:"required,numeric,gte=0"`
-	Enabled                *bool                                `json:"enabled"`
-	ExecutionMode          entities.AgentExecutionMode          `json:"executionMode"`
-	AutoTriggerOnConsensus bool                                 `json:"autoTriggerOnConsensus"`
-	AutoTriggerOnAnomaly   bool                                 `json:"autoTriggerOnAnomaly"`
-	AutoTriggerOnLogSpike  bool                                 `json:"autoTriggerOnLogSpike"`
-	MinOccurrences         int                                  `json:"minOccurrences"`
-	CooldownMinutes        int                                  `json:"cooldownMinutes"`
-	RemediationLevel       entities.RemediationAutonomyLevel    `json:"remediationLevel"`
-	ByoaWebhookURL         *string                              `json:"byoaWebhookUrl"`
-	ByoaWebhookSecret      *string                              `json:"byoaWebhookSecret"`
-	CustomLLMProvider      *string                              `json:"customLlmProvider"`
-	CustomLLMBaseURL       *string                              `json:"customLlmBaseUrl"`
-	CustomLLMModel         *string                              `json:"customLlmModel"`
-	CustomLLMAPIKey        *string                              `json:"customLlmApiKey"`
-	ExternalMCPServers     []entities.ExternalMCPServerConfig   `json:"externalMcpServers"`
-	RemediationPlaybooks   []entities.RemediationPlaybookConfig `json:"remediationPlaybooks"`
+	TeamID                     uint                                 `param:"teamId" validate:"required,numeric,gte=0"`
+	Enabled                    *bool                                `json:"enabled"`
+	ExecutionMode              entities.AgentExecutionMode          `json:"executionMode"`
+	AutoTriggerOnConsensus     bool                                 `json:"autoTriggerOnConsensus"`
+	AutoTriggerOnAnomaly       bool                                 `json:"autoTriggerOnAnomaly"`
+	AutoTriggerOnLogSpike      bool                                 `json:"autoTriggerOnLogSpike"`
+	MinOccurrences             int                                  `json:"minOccurrences"`
+	CooldownMinutes            int                                  `json:"cooldownMinutes"`
+	RemediationLevel           entities.RemediationAutonomyLevel    `json:"remediationLevel"`
+	ActionNotificationEnabled  *bool                                `json:"actionNotificationEnabled"`
+	ActionNotificationChannels []string                             `json:"actionNotificationChannels"`
+	ByoaWebhookURL             *string                              `json:"byoaWebhookUrl"`
+	ByoaWebhookSecret          *string                              `json:"byoaWebhookSecret"`
+	CustomLLMProvider          *string                              `json:"customLlmProvider"`
+	CustomLLMBaseURL           *string                              `json:"customLlmBaseUrl"`
+	CustomLLMModel             *string                              `json:"customLlmModel"`
+	CustomLLMAPIKey            *string                              `json:"customLlmApiKey"`
+	ExternalMCPServers         []entities.ExternalMCPServerConfig   `json:"externalMcpServers"`
+	RemediationPlaybooks       []entities.RemediationPlaybookConfig `json:"remediationPlaybooks"`
 }
 
 func (h *Handlers) PutAgentConfig(c hs.AuthenticatedContext) error {
@@ -377,30 +379,37 @@ func (h *Handlers) PutAgentConfig(c hs.AuthenticatedContext) error {
 	}
 	existing, _ := h.InvestigationService.GetAgentConfig(c.Request().Context(), req.TeamID)
 	enabled := true
+	actionNotifEnabled := true
 	if existing != nil {
 		enabled = existing.Enabled
+		actionNotifEnabled = existing.ActionNotificationEnabled
 	}
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
+	if req.ActionNotificationEnabled != nil {
+		actionNotifEnabled = *req.ActionNotificationEnabled
+	}
 	cfg := &entities.AgentConfig{
-		TeamID:                 req.TeamID,
-		Enabled:                enabled,
-		ExecutionMode:          req.ExecutionMode,
-		AutoTriggerOnConsensus: req.AutoTriggerOnConsensus,
-		AutoTriggerOnAnomaly:   req.AutoTriggerOnAnomaly,
-		AutoTriggerOnLogSpike:  req.AutoTriggerOnLogSpike,
-		MinOccurrences:         req.MinOccurrences,
-		CooldownMinutes:        req.CooldownMinutes,
-		RemediationLevel:       req.RemediationLevel,
-		ByoaWebhookURL:         req.ByoaWebhookURL,
-		ByoaWebhookSecret:      req.ByoaWebhookSecret,
-		CustomLLMProvider:      req.CustomLLMProvider,
-		CustomLLMBaseURL:       req.CustomLLMBaseURL,
-		CustomLLMModel:         req.CustomLLMModel,
-		CustomLLMAPIKey:        req.CustomLLMAPIKey,
-		ExternalMCPServers:     req.ExternalMCPServers,
-		RemediationPlaybooks:   req.RemediationPlaybooks,
+		TeamID:                     req.TeamID,
+		Enabled:                    enabled,
+		ExecutionMode:              req.ExecutionMode,
+		AutoTriggerOnConsensus:     req.AutoTriggerOnConsensus,
+		AutoTriggerOnAnomaly:       req.AutoTriggerOnAnomaly,
+		AutoTriggerOnLogSpike:      req.AutoTriggerOnLogSpike,
+		MinOccurrences:             req.MinOccurrences,
+		CooldownMinutes:            req.CooldownMinutes,
+		RemediationLevel:           req.RemediationLevel,
+		ActionNotificationEnabled:  actionNotifEnabled,
+		ActionNotificationChannels: req.ActionNotificationChannels,
+		ByoaWebhookURL:             req.ByoaWebhookURL,
+		ByoaWebhookSecret:          req.ByoaWebhookSecret,
+		CustomLLMProvider:          req.CustomLLMProvider,
+		CustomLLMBaseURL:           req.CustomLLMBaseURL,
+		CustomLLMModel:             req.CustomLLMModel,
+		CustomLLMAPIKey:            req.CustomLLMAPIKey,
+		ExternalMCPServers:         req.ExternalMCPServers,
+		RemediationPlaybooks:       req.RemediationPlaybooks,
 	}
 	updated, err := h.InvestigationService.UpdateAgentConfig(c.Request().Context(), req.TeamID, cfg)
 	if err != nil {
@@ -408,6 +417,26 @@ func (h *Handlers) PutAgentConfig(c hs.AuthenticatedContext) error {
 		return echo.ErrInternalServerError
 	}
 	return c.JSON(http.StatusOK, maskAgentSecrets(updated))
+}
+
+type PostTestAgentNotificationRequest struct {
+	TeamID   uint     `param:"teamId" validate:"required,numeric,gte=0"`
+	Channels []string `json:"channels"`
+}
+
+func (h *Handlers) PostTestAgentNotification(c hs.AuthenticatedContext) error {
+	req, err := helpers.Bind[PostTestAgentNotificationRequest](c)
+	if err != nil {
+		return echo.ErrBadRequest
+	}
+	channels, err := h.InvestigationService.SendTestActionNotification(c.Request().Context(), req.TeamID, req.Channels)
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"message": err.Error()})
+	}
+	return c.JSON(http.StatusOK, map[string]interface{}{
+		"status":   "queued",
+		"channels": channels,
+	})
 }
 
 func (h *Handlers) GetTeamInvestigations(c hs.AuthenticatedContext) error {

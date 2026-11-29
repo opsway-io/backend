@@ -18,6 +18,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/opsway-io/backend/internal/entities"
+	"github.com/opsway-io/backend/internal/event"
+	"github.com/opsway-io/backend/internal/event/events"
 	"github.com/opsway-io/backend/internal/incident"
 	"github.com/opsway-io/backend/internal/llm"
 	"github.com/opsway-io/backend/internal/mcp"
@@ -69,8 +71,10 @@ type Service interface {
 	DeleteServiceCatalogItem(ctx context.Context, teamID uint, itemID uint) error
 
 	// Agent Configuration & Trigger Rules
+	SetEventService(eventService event.Service)
 	GetAgentConfig(ctx context.Context, teamID uint) (*entities.AgentConfig, error)
 	UpdateAgentConfig(ctx context.Context, teamID uint, cfg *entities.AgentConfig) (*entities.AgentConfig, error)
+	SendTestActionNotification(ctx context.Context, teamID uint, channels []string) ([]string, error)
 	ListTriggerRules(ctx context.Context, teamID uint) ([]entities.AgentTriggerRule, error)
 	ListActiveTriggerRulesByProduct(ctx context.Context, product entities.ProductSlug) ([]entities.AgentTriggerRule, error)
 	CreateTriggerRule(ctx context.Context, rule *entities.AgentTriggerRule) (*entities.AgentTriggerRule, error)
@@ -93,10 +97,15 @@ type serviceImpl struct {
 	incidentService    incident.Service
 	monitorService     monitor.Service
 	llmClient          llm.Client
+	eventService       event.Service
 	logSearchPublicURL string
 	logger             *logrus.Entry
 	httpClient         *http.Client
 	managedGPUSem      chan struct{}
+}
+
+func (s *serviceImpl) SetEventService(eventService event.Service) {
+	s.eventService = eventService
 }
 
 func NewService(
@@ -237,16 +246,21 @@ func (s *serviceImpl) GetAgentConfig(ctx context.Context, teamID uint) (*entitie
 			AutoTriggerOnConsensus: true,
 			AutoTriggerOnAnomaly:   true,
 			AutoTriggerOnLogSpike:  true,
-			MinOccurrences:         1,
-			CooldownMinutes:        30,
-			RemediationLevel:       entities.RemediationApprovalRequired,
-			ExternalMCPServers:     []entities.ExternalMCPServerConfig{},
-			RemediationPlaybooks:   []entities.RemediationPlaybookConfig{},
+			MinOccurrences:             1,
+			CooldownMinutes:            30,
+			RemediationLevel:           entities.RemediationApprovalRequired,
+			ActionNotificationEnabled:  true,
+			ActionNotificationChannels: []string{"email", "slack"},
+			ExternalMCPServers:         []entities.ExternalMCPServerConfig{},
+			RemediationPlaybooks:       []entities.RemediationPlaybookConfig{},
 		}
 		_ = s.db.WithContext(ctx).Create(&cfg).Error
 		return &cfg, nil
 	} else if err != nil {
 		return nil, err
+	}
+	if cfg.ActionNotificationChannels == nil {
+		cfg.ActionNotificationChannels = []string{}
 	}
 	return &cfg, nil
 }
@@ -271,6 +285,10 @@ func (s *serviceImpl) UpdateAgentConfig(ctx context.Context, teamID uint, incomi
 	if incoming.RemediationLevel != "" {
 		cfg.RemediationLevel = incoming.RemediationLevel
 	}
+	cfg.ActionNotificationEnabled = incoming.ActionNotificationEnabled
+	if incoming.ActionNotificationChannels != nil {
+		cfg.ActionNotificationChannels = incoming.ActionNotificationChannels
+	}
 	cfg.ByoaWebhookURL = incoming.ByoaWebhookURL
 	if incoming.ByoaWebhookSecret != nil && *incoming.ByoaWebhookSecret != "" && *incoming.ByoaWebhookSecret != "********" {
 		cfg.ByoaWebhookSecret = incoming.ByoaWebhookSecret
@@ -292,6 +310,125 @@ func (s *serviceImpl) UpdateAgentConfig(ctx context.Context, teamID uint, incomi
 		return nil, err
 	}
 	return cfg, nil
+}
+
+func (s *serviceImpl) SendTestActionNotification(ctx context.Context, teamID uint, channels []string) ([]string, error) {
+	if s.eventService == nil {
+		return nil, errors.New("notification event bus is not configured")
+	}
+	cfg, err := s.GetAgentConfig(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	targetChannels := channels
+	if len(targetChannels) == 0 {
+		targetChannels = cfg.ActionNotificationChannels
+	}
+	if len(targetChannels) == 0 {
+		return nil, errors.New("no notification channels selected")
+	}
+
+	confidence := 0.94
+	ev := events.AgentActionRequiredEvent{
+		TeamID:            teamID,
+		InvestigationID:   0,
+		InvestigationUUID: "test-" + uuid.New().String(),
+		ServiceName:       "payment-api (test)",
+		SourceProduct:     "monitoring",
+		RootCauseSummary:  "Test notification from Opsway Autonomous Agents. Simulated connection pool exhaustion requiring human approval.",
+		ConfidenceScore:   &confidence,
+		Actions: []events.AgentActionSummary{
+			{
+				ID:            0,
+				Title:         "Rollout restart payment-api deployment",
+				Description:   "Clears wedged database connections and restores healthy probe responses.",
+				ActionType:    "K8S_ROLLOUT_RESTART",
+				TargetService: "payment-api",
+				DiffOrCommand: "kubectl rollout restart deployment/payment-api -n prod",
+			},
+		},
+		Channels: targetChannels,
+		IsTest:   true,
+	}
+	if err := s.eventService.Publish(ev); err != nil {
+		return nil, err
+	}
+	return targetChannels, nil
+}
+
+func (s *serviceImpl) publishActionRequiredNotification(
+	ctx context.Context,
+	inv *entities.IncidentInvestigation,
+	actions []entities.RemediationAction,
+	cfg *entities.AgentConfig,
+) {
+	if s.eventService == nil || inv == nil {
+		return
+	}
+	if cfg == nil {
+		var err error
+		cfg, err = s.GetAgentConfig(ctx, inv.TeamID)
+		if err != nil || cfg == nil {
+			return
+		}
+	}
+	if !cfg.ActionNotificationEnabled || len(cfg.ActionNotificationChannels) == 0 {
+		return
+	}
+
+	pending := make([]events.AgentActionSummary, 0, len(actions))
+	for _, act := range actions {
+		if act.Status == "PENDING_APPROVAL" {
+			pending = append(pending, events.AgentActionSummary{
+				ID:            act.ID,
+				Title:         act.Title,
+				Description:   act.Description,
+				ActionType:    act.ActionType,
+				TargetService: act.TargetService,
+				DiffOrCommand: act.DiffOrCommand,
+			})
+		}
+	}
+	if len(pending) == 0 && inv.Status == entities.InvestigationStatusAwaitingApproval {
+		for _, act := range actions {
+			pending = append(pending, events.AgentActionSummary{
+				ID:            act.ID,
+				Title:         act.Title,
+				Description:   act.Description,
+				ActionType:    act.ActionType,
+				TargetService: act.TargetService,
+				DiffOrCommand: act.DiffOrCommand,
+			})
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+
+	rootCause := ""
+	if inv.RootCauseSummary != nil {
+		rootCause = *inv.RootCauseSummary
+	}
+	svcName := inv.ServiceName
+	if svcName == "" {
+		svcName = "Unknown Service"
+	}
+
+	ev := events.AgentActionRequiredEvent{
+		TeamID:            inv.TeamID,
+		InvestigationID:   inv.ID,
+		InvestigationUUID: inv.UUID,
+		IncidentID:        inv.IncidentID,
+		ServiceName:       svcName,
+		SourceProduct:     inv.SourceProduct,
+		RootCauseSummary:  rootCause,
+		ConfidenceScore:   inv.ConfidenceScore,
+		Actions:           pending,
+		Channels:          cfg.ActionNotificationChannels,
+	}
+	if err := s.eventService.Publish(ev); err != nil {
+		s.logger.WithError(err).WithField("investigation_id", inv.ID).Warn("failed to publish agent action required event")
+	}
 }
 
 func (s *serviceImpl) ListInvestigationsByTeam(ctx context.Context, teamID uint, limit int) ([]entities.IncidentInvestigation, error) {
@@ -942,6 +1079,10 @@ func (s *serviceImpl) executeManagedAgentFlow(
 	inv.DurationMs = completedAt.Sub(inv.StartedAt).Milliseconds()
 	_ = s.db.WithContext(ctx).Save(inv).Error
 
+	if inv.Status == entities.InvestigationStatusAwaitingApproval {
+		s.publishActionRequiredNotification(ctx, inv, createdActions, cfg)
+	}
+
 	// Sync RootCauseSummary to Incident.RootCauseAnalysis for backward compatibility.
 	if inc != nil && s.incidentService != nil {
 		inc.RootCauseAnalysis = &synthesis.RootCauseSummary
@@ -1461,12 +1602,27 @@ func (s *serviceImpl) HandleByoaCallback(
 	}
 
 	incIDCopy := incidentID
+	createdActions := make([]entities.RemediationAction, 0, len(payload.RemediationActions))
+	hasPendingAction := false
 	for _, action := range payload.RemediationActions {
 		action.ID = 0
 		action.InvestigationID = inv.ID
 		action.TeamID = teamID
 		action.IncidentID = &incIDCopy
-		_ = s.db.WithContext(ctx).Create(&action).Error
+		if err := s.db.WithContext(ctx).Create(&action).Error; err == nil {
+			createdActions = append(createdActions, action)
+			if action.Status == "PENDING_APPROVAL" {
+				hasPendingAction = true
+			}
+		}
+	}
+
+	if inv.Status == entities.InvestigationStatusAwaitingApproval || hasPendingAction {
+		if inv.Status != entities.InvestigationStatusAwaitingApproval && hasPendingAction {
+			inv.Status = entities.InvestigationStatusAwaitingApproval
+			_ = s.db.WithContext(ctx).Save(&inv).Error
+		}
+		s.publishActionRequiredNotification(ctx, &inv, createdActions, nil)
 	}
 
 	var updated entities.IncidentInvestigation

@@ -103,6 +103,11 @@ func (w *worker) Start(ctx context.Context) error {
 		return fmt.Errorf("failed to subscribe to alert_rule updated stream: %w", err)
 	}
 
+	agentActionRequiredMessages, err := w.eventService.Subscribe(ctx, string(events.EventTypeAgentActionRequired))
+	if err != nil {
+		return fmt.Errorf("failed to subscribe to agent action required stream: %w", err)
+	}
+
 	go func() {
 		for msg := range incidentMessages {
 			w.processMessage(ctx, msg.Payload)
@@ -134,6 +139,13 @@ func (w *worker) Start(ctx context.Context) error {
 	go func() {
 		for msg := range alertRuleUpdatedMessages {
 			w.processAlertRuleUpdatedMessage(ctx, msg.Payload)
+			msg.Ack()
+		}
+	}()
+
+	go func() {
+		for msg := range agentActionRequiredMessages {
+			w.processAgentActionRequiredMessage(ctx, msg.Payload)
 			msg.Ack()
 		}
 	}()

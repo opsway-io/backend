@@ -94,6 +94,7 @@ func Register(
 	// Autonomous Agent Configuration & Multi-Product Trigger Rules
 	teamGroup.GET("/agent-config", AuthHandler(h.GetAgentConfig), agentMW...)
 	teamGroup.PUT("/agent-config", AuthHandler(h.PutAgentConfig), agentMW...)
+	teamGroup.POST("/agent-config/test-notification", AuthHandler(h.PostTestAgentNotification), agentMW...)
 	teamGroup.GET("/agent-triggers", AuthHandler(h.GetAgentTriggers), agentMW...)
 	teamGroup.POST("/agent-triggers", AuthHandler(h.PostAgentTrigger), agentMW...)
 	teamGroup.PUT("/agent-triggers/:ruleId", AuthHandler(h.PutAgentTrigger), agentMW...)

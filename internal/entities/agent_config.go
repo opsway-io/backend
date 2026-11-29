@@ -50,8 +50,10 @@ type AgentConfig struct {
 	AutoTriggerOnLogSpike  bool                        `gorm:"not null;default:true" json:"autoTriggerOnLogSpike"`
 	MinOccurrences         int                         `gorm:"not null;default:1" json:"minOccurrences"`
 	CooldownMinutes        int                         `gorm:"not null;default:30" json:"cooldownMinutes"`
-	RemediationLevel       RemediationAutonomyLevel    `gorm:"not null;default:'APPROVAL_REQUIRED'" json:"remediationLevel"`
-	ByoaWebhookURL         *string                     `json:"byoaWebhookUrl,omitempty"`
+	RemediationLevel           RemediationAutonomyLevel    `gorm:"not null;default:'APPROVAL_REQUIRED'" json:"remediationLevel"`
+	ActionNotificationEnabled  bool                        `gorm:"not null;default:true" json:"actionNotificationEnabled"`
+	ActionNotificationChannels []string                    `gorm:"serializer:json" json:"actionNotificationChannels"`
+	ByoaWebhookURL             *string                     `json:"byoaWebhookUrl,omitempty"`
 	ByoaWebhookSecret      *string                     `json:"byoaWebhookSecret,omitempty"`
 	CustomLLMProvider      *string                     `json:"customLlmProvider,omitempty"`
 	CustomLLMBaseURL       *string                     `json:"customLlmBaseUrl,omitempty"`

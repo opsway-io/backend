@@ -126,6 +126,7 @@ func Register(
 		mcpGatewayCfg.LogSearchPublicURL,
 		logger,
 	)
+	investigationService.SetEventService(eventService)
 	usageService := usage.NewService(
 		db,
 		ch,

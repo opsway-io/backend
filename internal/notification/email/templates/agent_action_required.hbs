@@ -1,0 +1,11 @@
+  <p>Hi {{name}},</p>
+  <p>An Opsway Autonomous Agent investigation for <strong>{{service_name}}</strong> requires your approval before executing remediation actions.</p>
+  {{#if root_cause}}
+  <p><strong>Root Cause Summary:</strong> {{root_cause}}</p>
+  {{/if}}
+  <p><strong>Pending Actions ({{action_count}}):</strong></p>
+  <pre style="background-color: #f4f5f7; padding: 12px; border-radius: 6px; font-size: 13px; white-space: pre-wrap;">{{actions_summary}}</pre>
+  <p>Review the diagnosis and approve or reject the proposed remediation in the Opsway dashboard:</p>
+  <p>
+    <a href="{{dashboard_url}}" style="display: inline-block; padding: 10px 20px; background-color: #7c3aed; color: white; text-decoration: none; border-radius: 5px;">Review &amp; Approve Actions</a>
+  </p>

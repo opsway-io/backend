@@ -159,6 +159,7 @@ func runAlerter(cmd *cobra.Command, args []string) {
 		conf.LogSearch.PublicURL,
 		l.WithField("module", "investigation"),
 	)
+	investigationSvc.SetEventService(eventService)
 
 	rcaWorker := incident.NewRCAWorker(
 		eventServiceRCA,
