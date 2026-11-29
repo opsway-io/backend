@@ -29,6 +29,7 @@ type LogPayload struct {
 type LogSearchHook struct {
 	Endpoint    string
 	Token       string
+	TenantID    string
 	ServiceName string
 	HttpClient  *http.Client
 }
@@ -44,9 +45,14 @@ func detectServiceName() string {
 }
 
 func NewLogSearchHook(endpoint string, token string) *LogSearchHook {
+	tenantID := strings.TrimSpace(os.Getenv("OPSWAY_LOGSEARCH_TENANT_ID"))
+	if tenantID == "" {
+		tenantID = "team_1"
+	}
 	return &LogSearchHook{
 		Endpoint:    endpoint,
 		Token:       token,
+		TenantID:    tenantID,
 		ServiceName: detectServiceName(),
 		HttpClient:  &http.Client{Timeout: 5 * time.Second},
 	}
@@ -97,6 +103,9 @@ func (hook *LogSearchHook) Fire(entry *logrus.Entry) error {
 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+hook.Token)
+	if hook.TenantID != "" {
+		req.Header.Set("X-Opsway-Tenant-ID", hook.TenantID)
+	}
 
 	// Fire and forget (in a real system, you'd batch and retry)
 	go func() {
