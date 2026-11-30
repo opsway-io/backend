@@ -64,6 +64,13 @@ type Team struct {
 	NewRelicWebhookURL       *string     `gorm:"type:text"`
 	MicrosoftTeamsWebhookURL *string     `gorm:"type:text"`
 	WebhookURL               *string     `gorm:"type:text"`
+	WeeklyReportEnabled      *bool       `gorm:"default:true" json:"weeklyReportEnabled,omitempty"`
+	LogRetentionDays         *int        `json:"logRetentionDays,omitempty"`
+	LogColdRetentionDays     *int        `json:"logColdRetentionDays,omitempty"`
+	LogRedactPII             *bool       `gorm:"default:true" json:"logRedactPii,omitempty"`
+	LogRedactCustomPatterns  []string    `gorm:"serializer:json" json:"logRedactCustomPatterns,omitempty"`
+	LogDropDebug             bool        `gorm:"not null;default:false" json:"logDropDebug"`
+	LogDropHealthchecks      bool        `gorm:"not null;default:false" json:"logDropHealthchecks"`
 	HasAvatar                bool
 
 	Users       []User           `gorm:"many2many:team_users;constraint:OnDelete:CASCADE;"`
@@ -223,6 +230,78 @@ func (t *Team) MaxEntitlementTier() EntitlementTier {
 	default:
 		return EntitlementTierFree
 	}
+}
+
+func DefaultLogRetentionDays(tier EntitlementTier) int {
+	switch NormalizeTier(string(tier)) {
+	case EntitlementTierEnterprise:
+		return 90
+	case EntitlementTierPro:
+		return 30
+	default:
+		return 7
+	}
+}
+
+func MaxLogRetentionDays(tier EntitlementTier) int {
+	switch NormalizeTier(string(tier)) {
+	case EntitlementTierEnterprise:
+		return 365
+	case EntitlementTierPro:
+		return 30
+	default:
+		return 7
+	}
+}
+
+func DefaultLogColdRetentionDays(tier EntitlementTier) int {
+	switch NormalizeTier(string(tier)) {
+	case EntitlementTierEnterprise:
+		return 90
+	case EntitlementTierPro:
+		return 30
+	default:
+		return 14
+	}
+}
+
+func (t *Team) EffectiveLogRetentionDays(tier EntitlementTier) int {
+	maxDays := MaxLogRetentionDays(tier)
+	if t == nil || t.LogRetentionDays == nil || *t.LogRetentionDays <= 0 {
+		return DefaultLogRetentionDays(tier)
+	}
+	if *t.LogRetentionDays > maxDays {
+		return maxDays
+	}
+	return *t.LogRetentionDays
+}
+
+func (t *Team) EffectiveLogColdRetentionDays(tier EntitlementTier) int {
+	maxDays := MaxLogRetentionDays(tier)
+	if maxDays < 14 {
+		maxDays = 14
+	}
+	if t == nil || t.LogColdRetentionDays == nil || *t.LogColdRetentionDays <= 0 {
+		return DefaultLogColdRetentionDays(tier)
+	}
+	if *t.LogColdRetentionDays > maxDays {
+		return maxDays
+	}
+	return *t.LogColdRetentionDays
+}
+
+func (t *Team) IsLogRedactPII() bool {
+	if t == nil || t.LogRedactPII == nil {
+		return true
+	}
+	return *t.LogRedactPII
+}
+
+func (t *Team) IsWeeklyReportEnabled() bool {
+	if t == nil || t.WeeklyReportEnabled == nil {
+		return true
+	}
+	return *t.WeeklyReportEnabled
 }
 
 func EntitlementTierRank(tier EntitlementTier) int {

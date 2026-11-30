@@ -398,3 +398,24 @@ func (g *Guard) purgePantomathProduct(ctx context.Context, teamID uint, product 
 	defer resp.Body.Close()
 	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }
+
+// DeletePantomathProduct purges the product from Pantomath Milvus and marks its lifecycle row DELETED
+// so the team's product quota slot is freed immediately.
+func (g *Guard) DeletePantomathProduct(ctx context.Context, teamID uint, product string) error {
+	if g == nil || g.db == nil {
+		return nil
+	}
+	product = strings.TrimSpace(product)
+	if product == "" {
+		return fmt.Errorf("product is required")
+	}
+	_ = g.purgePantomathProduct(ctx, teamID, product)
+	row := entities.PantomathProductLifecycle{
+		TeamID:   teamID,
+		Product:  product,
+		Status:   entities.PantomathStatusDeleted,
+		DeleteAt: nil,
+	}
+	g.upsertLifecycle(ctx, &row)
+	return nil
+}

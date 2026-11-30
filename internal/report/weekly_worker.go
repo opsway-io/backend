@@ -106,6 +106,11 @@ func (w *weeklyWorker) generateAndSendReports(ctx context.Context) {
 }
 
 func (w *weeklyWorker) sendReportForTeam(ctx context.Context, teamID uint, monitors []entities.Monitor, startStr, endStr string, start, end time.Time) {
+	teamEntity, err := w.teamService.GetByID(ctx, teamID)
+	if err == nil && teamEntity != nil && !teamEntity.IsWeeklyReportEnabled() {
+		return
+	}
+
 	// 1. Gather stats
 	uptimeStats, err := w.checkService.GetByTeamIDMonitorsUptime(ctx, teamID, startStr, endStr)
 	if err != nil {
@@ -157,7 +162,14 @@ func (w *weeklyWorker) sendReportForTeam(ctx context.Context, teamID uint, monit
 	}
 
 	dashboardURL := fmt.Sprintf("%s/dashboard", w.applicationURL)
-	teamName := "Your Team" // We don't have GetTeamByID on teamService? We can just use "Your Team"
+	teamName := "Your Team"
+	if teamEntity != nil {
+		if teamEntity.DisplayName != nil && *teamEntity.DisplayName != "" {
+			teamName = *teamEntity.DisplayName
+		} else if teamEntity.Name != "" {
+			teamName = teamEntity.Name
+		}
+	}
 
 	tpl := &templates.WeeklyReportTemplate{
 		TeamName:          teamName,

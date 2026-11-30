@@ -19,6 +19,7 @@ import (
 	"github.com/opsway-io/backend/internal/mcp"
 	hs "github.com/opsway-io/backend/internal/rest/handlers"
 	"github.com/opsway-io/backend/internal/rest/helpers"
+	"github.com/opsway-io/backend/internal/usage"
 )
 
 type mcpRateWindow struct {
@@ -357,8 +358,8 @@ type PutAgentConfigRequest struct {
 	AutoTriggerOnConsensus     bool                                 `json:"autoTriggerOnConsensus"`
 	AutoTriggerOnAnomaly       bool                                 `json:"autoTriggerOnAnomaly"`
 	AutoTriggerOnLogSpike      bool                                 `json:"autoTriggerOnLogSpike"`
-	MinOccurrences             int                                  `json:"minOccurrences"`
-	CooldownMinutes            int                                  `json:"cooldownMinutes"`
+	MinOccurrences             *int                                 `json:"minOccurrences"`
+	CooldownMinutes            *int                                 `json:"cooldownMinutes"`
 	RemediationLevel           entities.RemediationAutonomyLevel    `json:"remediationLevel"`
 	ActionNotificationEnabled  *bool                                `json:"actionNotificationEnabled"`
 	ActionNotificationChannels []string                             `json:"actionNotificationChannels"`
@@ -372,6 +373,17 @@ type PutAgentConfigRequest struct {
 	RemediationPlaybooks       []entities.RemediationPlaybookConfig `json:"remediationPlaybooks"`
 }
 
+func resolveAgentOptionalString(incoming *string, existing *string) *string {
+	if incoming == nil {
+		return existing
+	}
+	trimmed := strings.TrimSpace(*incoming)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
+}
+
 func (h *Handlers) PutAgentConfig(c hs.AuthenticatedContext) error {
 	req, err := helpers.Bind[PutAgentConfigRequest](c)
 	if err != nil {
@@ -380,15 +392,44 @@ func (h *Handlers) PutAgentConfig(c hs.AuthenticatedContext) error {
 	existing, _ := h.InvestigationService.GetAgentConfig(c.Request().Context(), req.TeamID)
 	enabled := true
 	actionNotifEnabled := true
+	minOccurrences := 1
+	cooldownMinutes := 30
+	var existingByoaURL, existingProvider, existingBaseURL, existingModel *string
+	var existingMCP []entities.ExternalMCPServerConfig
+	var existingPlaybooks []entities.RemediationPlaybookConfig
 	if existing != nil {
 		enabled = existing.Enabled
 		actionNotifEnabled = existing.ActionNotificationEnabled
+		if existing.MinOccurrences > 0 {
+			minOccurrences = existing.MinOccurrences
+		}
+		cooldownMinutes = existing.CooldownMinutes
+		existingByoaURL = existing.ByoaWebhookURL
+		existingProvider = existing.CustomLLMProvider
+		existingBaseURL = existing.CustomLLMBaseURL
+		existingModel = existing.CustomLLMModel
+		existingMCP = existing.ExternalMCPServers
+		existingPlaybooks = existing.RemediationPlaybooks
 	}
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
 	if req.ActionNotificationEnabled != nil {
 		actionNotifEnabled = *req.ActionNotificationEnabled
+	}
+	if req.MinOccurrences != nil && *req.MinOccurrences > 0 {
+		minOccurrences = *req.MinOccurrences
+	}
+	if req.CooldownMinutes != nil && *req.CooldownMinutes >= 0 {
+		cooldownMinutes = *req.CooldownMinutes
+	}
+	externalMCP := req.ExternalMCPServers
+	if externalMCP == nil {
+		externalMCP = existingMCP
+	}
+	playbooks := req.RemediationPlaybooks
+	if playbooks == nil {
+		playbooks = existingPlaybooks
 	}
 	cfg := &entities.AgentConfig{
 		TeamID:                     req.TeamID,
@@ -397,19 +438,19 @@ func (h *Handlers) PutAgentConfig(c hs.AuthenticatedContext) error {
 		AutoTriggerOnConsensus:     req.AutoTriggerOnConsensus,
 		AutoTriggerOnAnomaly:       req.AutoTriggerOnAnomaly,
 		AutoTriggerOnLogSpike:      req.AutoTriggerOnLogSpike,
-		MinOccurrences:             req.MinOccurrences,
-		CooldownMinutes:            req.CooldownMinutes,
+		MinOccurrences:             minOccurrences,
+		CooldownMinutes:            cooldownMinutes,
 		RemediationLevel:           req.RemediationLevel,
 		ActionNotificationEnabled:  actionNotifEnabled,
 		ActionNotificationChannels: req.ActionNotificationChannels,
-		ByoaWebhookURL:             req.ByoaWebhookURL,
+		ByoaWebhookURL:             resolveAgentOptionalString(req.ByoaWebhookURL, existingByoaURL),
 		ByoaWebhookSecret:          req.ByoaWebhookSecret,
-		CustomLLMProvider:          req.CustomLLMProvider,
-		CustomLLMBaseURL:           req.CustomLLMBaseURL,
-		CustomLLMModel:             req.CustomLLMModel,
+		CustomLLMProvider:          resolveAgentOptionalString(req.CustomLLMProvider, existingProvider),
+		CustomLLMBaseURL:           resolveAgentOptionalString(req.CustomLLMBaseURL, existingBaseURL),
+		CustomLLMModel:             resolveAgentOptionalString(req.CustomLLMModel, existingModel),
 		CustomLLMAPIKey:            req.CustomLLMAPIKey,
-		ExternalMCPServers:         req.ExternalMCPServers,
-		RemediationPlaybooks:       req.RemediationPlaybooks,
+		ExternalMCPServers:         externalMCP,
+		RemediationPlaybooks:       playbooks,
 	}
 	updated, err := h.InvestigationService.UpdateAgentConfig(c.Request().Context(), req.TeamID, cfg)
 	if err != nil {
@@ -709,6 +750,11 @@ func (h *Handlers) GetInternalQuotaState(c echo.Context) error {
 		}
 	}
 
+	var logSettings *usage.LogSettings
+	if h.UsageService != nil {
+		logSettings, _ = h.UsageService.GetLogSettings(c.Request().Context(), teamID)
+	}
+
 	return c.JSON(http.StatusOK, map[string]interface{}{
 		"teamId":                  teamID,
 		"tenant":                  tenant,
@@ -717,6 +763,98 @@ func (h *Handlers) GetInternalQuotaState(c echo.Context) error {
 		"limits":                  limits,
 		"allowedProducts":         allowedProducts,
 		"scheduledDeleteProducts": scheduledDeleteProducts,
+		"logSettings":             logSettings,
+	})
+}
+
+func (h *Handlers) GetLogSettings(c hs.AuthenticatedContext) error {
+	req, err := helpers.Bind[TeamParamRequest](c)
+	if err != nil {
+		return echo.ErrBadRequest
+	}
+	if h.UsageService == nil {
+		return echo.ErrServiceUnavailable
+	}
+	res, err := h.UsageService.GetLogSettings(c.Request().Context(), req.TeamID)
+	if err != nil {
+		c.Log.WithError(err).Error("failed to get log settings")
+		return echo.ErrInternalServerError
+	}
+	return c.JSON(http.StatusOK, res)
+}
+
+type PutLogSettingsRequest struct {
+	TeamID               uint      `param:"teamId" validate:"required,numeric,gte=0"`
+	RetentionDays        *int      `json:"retentionDays"`
+	ColdRetentionDays    *int      `json:"coldRetentionDays"`
+	RedactPII            *bool     `json:"redactPii"`
+	RedactCustomPatterns *[]string `json:"redactCustomPatterns"`
+	DropDebug            *bool     `json:"dropDebug"`
+	DropHealthchecks     *bool     `json:"dropHealthchecks"`
+}
+
+func (h *Handlers) PutLogSettings(c hs.AuthenticatedContext) error {
+	req, err := helpers.Bind[PutLogSettingsRequest](c)
+	if err != nil {
+		return echo.ErrBadRequest
+	}
+	if h.UsageService == nil {
+		return echo.ErrServiceUnavailable
+	}
+	res, err := h.UsageService.UpdateLogSettings(c.Request().Context(), req.TeamID, usage.UpdateLogSettingsInput{
+		RetentionDays:        req.RetentionDays,
+		ColdRetentionDays:    req.ColdRetentionDays,
+		RedactPII:            req.RedactPII,
+		RedactCustomPatterns: req.RedactCustomPatterns,
+		DropDebug:            req.DropDebug,
+		DropHealthchecks:     req.DropHealthchecks,
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "exceeds your") {
+			return c.JSON(http.StatusPaymentRequired, map[string]interface{}{
+				"code":       "UPGRADE_REQUIRED",
+				"message":    err.Error(),
+				"upgradeUrl": "/billing",
+			})
+		}
+		c.Log.WithError(err).Error("failed to update log settings")
+		return echo.ErrInternalServerError
+	}
+	return c.JSON(http.StatusOK, res)
+}
+
+type ValidateAPIKeyInternalRequest struct {
+	APIKey string `json:"apiKey"`
+}
+
+func (h *Handlers) PostInternalValidateAPIKey(c echo.Context) error {
+	authHeader := c.Request().Header.Get("Authorization")
+	expected := "Bearer " + h.InternalAgentKey
+	if h.InternalAgentKey != "" && authHeader != expected {
+		return echo.ErrUnauthorized
+	}
+
+	var req ValidateAPIKeyInternalRequest
+	if err := json.NewDecoder(c.Request().Body).Decode(&req); err != nil {
+		return echo.ErrBadRequest
+	}
+	rawKey := strings.TrimSpace(req.APIKey)
+	if rawKey == "" || h.ApiKeyService == nil {
+		return c.JSON(http.StatusUnauthorized, map[string]interface{}{"valid": false})
+	}
+	apiKey, err := h.ApiKeyService.GetByPlaintext(c.Request().Context(), rawKey)
+	if err != nil || apiKey == nil || apiKey.TeamID == 0 {
+		return c.JSON(http.StatusUnauthorized, map[string]interface{}{"valid": false})
+	}
+	scopes := apiKey.Scopes
+	if len(scopes) == 0 {
+		scopes = []string{"all"}
+	}
+	return c.JSON(http.StatusOK, map[string]interface{}{
+		"valid":  true,
+		"teamId": apiKey.TeamID,
+		"tenant": fmt.Sprintf("team_%d", apiKey.TeamID),
+		"scopes": scopes,
 	})
 }
 
@@ -842,12 +980,7 @@ func (h *Handlers) GetPantomathProductRepos(c hs.AuthenticatedContext) error {
 		rawText = result.Content[0].Text
 	}
 
-	var parsed struct {
-		Product string   `json:"product"`
-		Repos   []string `json:"repos"`
-		Count   int      `json:"count"`
-		Source  string   `json:"source"`
-	}
+	var parsed map[string]interface{}
 	if err := json.Unmarshal([]byte(rawText), &parsed); err != nil {
 		return c.JSON(http.StatusOK, map[string]interface{}{
 			"product": req.Product,
@@ -857,8 +990,8 @@ func (h *Handlers) GetPantomathProductRepos(c hs.AuthenticatedContext) error {
 			"raw":     rawText,
 		})
 	}
-	if parsed.Repos == nil {
-		parsed.Repos = []string{}
+	if parsed["repos"] == nil {
+		parsed["repos"] = []string{}
 	}
 	return c.JSON(http.StatusOK, parsed)
 }
@@ -875,13 +1008,37 @@ func normalizePantomathProductSlug(raw string) string {
 	return s
 }
 
-type CreatePantomathProductRequest struct {
-	TeamID  uint     `param:"teamId" validate:"required,numeric,gte=0"`
-	Product string   `json:"product" validate:"required"`
-	Repos   []string `json:"repos"`
+type PantomathIndexingOptions struct {
+	Branch          string   `json:"branch"`
+	ExcludePatterns []string `json:"excludePatterns"`
+	GithubToken     string   `json:"githubToken"`
 }
 
-func (h *Handlers) createOrIndexPantomathProduct(c hs.AuthenticatedContext, teamID uint, rawProduct string, repos []string) error {
+type CreatePantomathProductRequest struct {
+	TeamID          uint     `param:"teamId" validate:"required,numeric,gte=0"`
+	Product         string   `json:"product" validate:"required"`
+	Repos           []string `json:"repos"`
+	Branch          string   `json:"branch"`
+	ExcludePatterns []string `json:"excludePatterns"`
+	GithubToken     string   `json:"githubToken"`
+}
+
+func (h *Handlers) resolvePantomathMaxChunks(ctx echo.Context, teamID uint) int {
+	maxChunks := 25000
+	if h.UsageGuard != nil {
+		limits := h.UsageGuard.GetTeamPlanLimits(ctx.Request().Context(), teamID)
+		if v, ok := limits["maxVectorChunks"].(int); ok {
+			if v < 0 {
+				maxChunks = 1000000
+			} else if v > 0 {
+				maxChunks = v
+			}
+		}
+	}
+	return maxChunks
+}
+
+func (h *Handlers) createOrIndexPantomathProduct(c hs.AuthenticatedContext, teamID uint, rawProduct string, repos []string, opts PantomathIndexingOptions) error {
 	product := normalizePantomathProductSlug(rawProduct)
 	if product == "" {
 		return c.JSON(http.StatusBadRequest, map[string]interface{}{
@@ -894,8 +1051,8 @@ func (h *Handlers) createOrIndexPantomathProduct(c hs.AuthenticatedContext, team
 		if !allowed {
 			return c.JSON(http.StatusPaymentRequired, map[string]interface{}{
 				"code":       "UPGRADE_REQUIRED",
-				"error":      fmt.Sprintf("Your plan allows up to %d Agent Context product(s) (%d currently active). Upgrade in Settings -> Billing to add more.", maxProducts, currentCount),
-				"upgradeUrl": "/settings/billing",
+				"error":      fmt.Sprintf("Your plan allows up to %d Agent Context product(s) (%d currently active). Upgrade in Usage & Billing to add more.", maxProducts, currentCount),
+				"upgradeUrl": "/billing",
 			})
 		}
 	}
@@ -906,11 +1063,22 @@ func (h *Handlers) createOrIndexPantomathProduct(c hs.AuthenticatedContext, team
 	}
 
 	tenant := fmt.Sprintf("team_%d", teamID)
-	payloadBytes, _ := json.Marshal(map[string]interface{}{
-		"product": product,
-		"repos":   repos,
-		"tenant":  tenant,
-	})
+	payloadMap := map[string]interface{}{
+		"product":   product,
+		"repos":     repos,
+		"tenant":    tenant,
+		"maxChunks": h.resolvePantomathMaxChunks(c, teamID),
+	}
+	if strings.TrimSpace(opts.Branch) != "" {
+		payloadMap["branch"] = strings.TrimSpace(opts.Branch)
+	}
+	if opts.ExcludePatterns != nil {
+		payloadMap["excludePatterns"] = opts.ExcludePatterns
+	}
+	if strings.TrimSpace(opts.GithubToken) != "" {
+		payloadMap["githubToken"] = strings.TrimSpace(opts.GithubToken)
+	}
+	payloadBytes, _ := json.Marshal(payloadMap)
 
 	req, err := http.NewRequestWithContext(
 		c.Request().Context(),
@@ -958,13 +1126,20 @@ func (h *Handlers) PostCreatePantomathProduct(c hs.AuthenticatedContext) error {
 	if err != nil {
 		return echo.ErrBadRequest
 	}
-	return h.createOrIndexPantomathProduct(c, req.TeamID, req.Product, req.Repos)
+	return h.createOrIndexPantomathProduct(c, req.TeamID, req.Product, req.Repos, PantomathIndexingOptions{
+		Branch:          req.Branch,
+		ExcludePatterns: req.ExcludePatterns,
+		GithubToken:     req.GithubToken,
+	})
 }
 
 type AddPantomathProductReposRequest struct {
-	TeamID  uint     `param:"teamId" validate:"required,numeric,gte=0"`
-	Product string   `param:"product" validate:"required"`
-	Repos   []string `json:"repos" validate:"required"`
+	TeamID          uint     `param:"teamId" validate:"required,numeric,gte=0"`
+	Product         string   `param:"product" validate:"required"`
+	Repos           []string `json:"repos" validate:"required"`
+	Branch          string   `json:"branch"`
+	ExcludePatterns []string `json:"excludePatterns"`
+	GithubToken     string   `json:"githubToken"`
 }
 
 func (h *Handlers) PostAddPantomathProductRepos(c hs.AuthenticatedContext) error {
@@ -972,5 +1147,141 @@ func (h *Handlers) PostAddPantomathProductRepos(c hs.AuthenticatedContext) error
 	if err != nil {
 		return echo.ErrBadRequest
 	}
-	return h.createOrIndexPantomathProduct(c, req.TeamID, req.Product, req.Repos)
+	return h.createOrIndexPantomathProduct(c, req.TeamID, req.Product, req.Repos, PantomathIndexingOptions{
+		Branch:          req.Branch,
+		ExcludePatterns: req.ExcludePatterns,
+		GithubToken:     req.GithubToken,
+	})
+}
+
+func (h *Handlers) DeletePantomathProduct(c hs.AuthenticatedContext) error {
+	req, err := helpers.Bind[GetPantomathProductReposRequest](c)
+	if err != nil {
+		return echo.ErrBadRequest
+	}
+	product := normalizePantomathProductSlug(req.Product)
+	if product == "" {
+		return echo.ErrBadRequest
+	}
+	if h.UsageGuard != nil {
+		if err := h.UsageGuard.DeletePantomathProduct(c.Request().Context(), req.TeamID, product); err != nil {
+			c.Log.WithError(err).WithField("product", product).Error("failed to delete pantomath product")
+			return echo.ErrInternalServerError
+		}
+	}
+	return c.JSON(http.StatusOK, map[string]interface{}{
+		"status":  "deleted",
+		"product": product,
+	})
+}
+
+type SyncPantomathProductRequest struct {
+	TeamID          uint     `param:"teamId" validate:"required,numeric,gte=0"`
+	Product         string   `param:"product" validate:"required"`
+	Branch          string   `json:"branch"`
+	ExcludePatterns []string `json:"excludePatterns"`
+	GithubToken     string   `json:"githubToken"`
+}
+
+func (h *Handlers) PostSyncPantomathProduct(c hs.AuthenticatedContext) error {
+	req, err := helpers.Bind[SyncPantomathProductRequest](c)
+	if err != nil {
+		return echo.ErrBadRequest
+	}
+	product := normalizePantomathProductSlug(req.Product)
+	if product == "" {
+		return echo.ErrBadRequest
+	}
+	pantoURL := strings.TrimRight(h.PantomathURL, "/")
+	if pantoURL == "" {
+		pantoURL = "http://pantomath.pantomath.svc.cluster.local:8000"
+	}
+	tenant := fmt.Sprintf("team_%d", req.TeamID)
+	payloadMap := map[string]interface{}{
+		"maxChunks": h.resolvePantomathMaxChunks(c, req.TeamID),
+	}
+	if strings.TrimSpace(req.Branch) != "" {
+		payloadMap["branch"] = strings.TrimSpace(req.Branch)
+	}
+	if req.ExcludePatterns != nil {
+		payloadMap["excludePatterns"] = req.ExcludePatterns
+	}
+	if strings.TrimSpace(req.GithubToken) != "" {
+		payloadMap["githubToken"] = strings.TrimSpace(req.GithubToken)
+	}
+	payloadBytes, _ := json.Marshal(payloadMap)
+
+	httpReq, err := http.NewRequestWithContext(
+		c.Request().Context(),
+		http.MethodPost,
+		fmt.Sprintf("%s/v1/products/%s/sync?tenant=%s", pantoURL, product, tenant),
+		bytes.NewReader(payloadBytes),
+	)
+	if err != nil {
+		return echo.ErrInternalServerError
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("X-Opsway-Tenant-ID", tenant)
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return c.JSON(http.StatusBadGateway, map[string]interface{}{"error": "Agent Context service is currently unreachable."})
+	}
+	defer resp.Body.Close()
+	respBytes, _ := io.ReadAll(resp.Body)
+	var parsed map[string]interface{}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		parsed = map[string]interface{}{"raw": string(respBytes)}
+	}
+	return c.JSON(resp.StatusCode, parsed)
+}
+
+type DeletePantomathProductRepoRequest struct {
+	TeamID  uint   `param:"teamId" validate:"required,numeric,gte=0"`
+	Product string `param:"product" validate:"required"`
+	Repo    string `json:"repo" query:"repo" validate:"required"`
+}
+
+func (h *Handlers) DeletePantomathProductRepo(c hs.AuthenticatedContext) error {
+	req, err := helpers.Bind[DeletePantomathProductRepoRequest](c)
+	if err != nil {
+		return echo.ErrBadRequest
+	}
+	product := normalizePantomathProductSlug(req.Product)
+	repo := strings.TrimSpace(req.Repo)
+	if product == "" || repo == "" {
+		return echo.ErrBadRequest
+	}
+	pantoURL := strings.TrimRight(h.PantomathURL, "/")
+	if pantoURL == "" {
+		pantoURL = "http://pantomath.pantomath.svc.cluster.local:8000"
+	}
+	tenant := fmt.Sprintf("team_%d", req.TeamID)
+	payloadBytes, _ := json.Marshal(map[string]string{"repo": repo})
+
+	httpReq, err := http.NewRequestWithContext(
+		c.Request().Context(),
+		http.MethodDelete,
+		fmt.Sprintf("%s/v1/products/%s/repos?tenant=%s", pantoURL, product, tenant),
+		bytes.NewReader(payloadBytes),
+	)
+	if err != nil {
+		return echo.ErrInternalServerError
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("X-Opsway-Tenant-ID", tenant)
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return c.JSON(http.StatusBadGateway, map[string]interface{}{"error": "Agent Context service is currently unreachable."})
+	}
+	defer resp.Body.Close()
+	respBytes, _ := io.ReadAll(resp.Body)
+	var parsed map[string]interface{}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		parsed = map[string]interface{}{"raw": string(respBytes)}
+	}
+	return c.JSON(resp.StatusCode, parsed)
 }

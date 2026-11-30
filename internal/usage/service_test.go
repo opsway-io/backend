@@ -3,6 +3,8 @@ package usage
 import (
 	"testing"
 	"time"
+
+	"github.com/opsway-io/backend/internal/entities"
 )
 
 func TestBuildQuotaItem(t *testing.T) {
@@ -52,5 +54,23 @@ func TestBuildDateSeries(t *testing.T) {
 	}
 	if dates[0] != "2026-11-01" || dates[4] != "2026-11-05" {
 		t.Fatalf("unexpected boundaries: %s .. %s", dates[0], dates[4])
+	}
+}
+
+func TestLogRetentionTierDefaultsAndCaps(t *testing.T) {
+	freeTeam := &entities.Team{PaymentPlan: entities.PaymentPlanFree}
+	if got := freeTeam.EffectiveLogRetentionDays(entities.EntitlementTierFree); got != 7 {
+		t.Fatalf("expected Free default 7d, got %d", got)
+	}
+	custom180 := 180
+	freeTeam.LogRetentionDays = &custom180
+	if got := freeTeam.EffectiveLogRetentionDays(entities.EntitlementTierFree); got != 7 {
+		t.Fatalf("expected Free clamped to 7d, got %d", got)
+	}
+	if got := freeTeam.EffectiveLogRetentionDays(entities.EntitlementTierPro); got != 30 {
+		t.Fatalf("expected Pro clamped to 30d, got %d", got)
+	}
+	if got := freeTeam.EffectiveLogRetentionDays(entities.EntitlementTierEnterprise); got != 180 {
+		t.Fatalf("expected Enterprise custom 180d, got %d", got)
 	}
 }

@@ -27,12 +27,14 @@ func Register(
 	AllowedRoles := mw.RoleGuardFactory(logger, teamService)
 	AuthHandler := handlers.AuthenticatedHandlerFactory(logger)
 
-	apikeysGroup := e.Group(
-		"/teams/:teamId/apikeys",
-		TeamGuard(),
-	)
+	for _, basePath := range []string{"/teams/:teamId/apikeys", "/teams/:teamId/api-keys"} {
+		apikeysGroup := e.Group(
+			basePath,
+			TeamGuard(),
+		)
 
-	apikeysGroup.GET("", AuthHandler(h.GetApiKeys))
-	apikeysGroup.POST("", AuthHandler(h.PostApiKey), AllowedRoles(mw.UserRoleOwner, mw.UserRoleAdmin))
-	apikeysGroup.DELETE("/:keyId", AuthHandler(h.DeleteApiKey), AllowedRoles(mw.UserRoleOwner, mw.UserRoleAdmin))
+		apikeysGroup.GET("", AuthHandler(h.GetApiKeys))
+		apikeysGroup.POST("", AuthHandler(h.PostApiKey), AllowedRoles(mw.UserRoleOwner, mw.UserRoleAdmin))
+		apikeysGroup.DELETE("/:keyId", AuthHandler(h.DeleteApiKey), AllowedRoles(mw.UserRoleOwner, mw.UserRoleAdmin))
+	}
 }

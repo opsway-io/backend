@@ -476,8 +476,18 @@ func (g *Guard) GetTeamTriggerRuleLimit(ctx context.Context, teamID uint) int {
 
 func (g *Guard) GetTeamPlanLimits(ctx context.Context, teamID uint) map[string]interface{} {
 	var team entities.Team
-	if err := g.db.WithContext(ctx).Select("id, payment_plan, allow_overage").First(&team, teamID).Error; err != nil {
+	if err := g.db.WithContext(ctx).First(&team, teamID).Error; err != nil {
 		team.PaymentPlan = entities.PaymentPlanFree
+	}
+	logTier := team.MaxEntitlementTier()
+	var logEnt entities.TeamEntitlement
+	if err := g.db.WithContext(ctx).Where("team_id = ? AND product = ?", teamID, entities.ProductLogSearch).First(&logEnt).Error; err == nil {
+		if entities.TierRank(logEnt.Tier) > entities.TierRank(logTier) {
+			logTier = entities.NormalizeTier(string(logEnt.Tier))
+		}
+	}
+	if isPlatformAdminTeam(ctx, g.db, teamID) {
+		logTier = entities.EntitlementTierEnterprise
 	}
 	return map[string]interface{}{
 		"plan":                team.PaymentPlan,
@@ -490,6 +500,7 @@ func (g *Guard) GetTeamPlanLimits(ctx context.Context, teamID uint) map[string]i
 		"mcpRateLimitPerMin":  team.GetMCPGatewayRateLimitPerMin(),
 		"minMonitorFreqSecs":  team.GetMinMonitorFrequencySeconds(),
 		"maxMonitorSteps":     team.GetMaxMonitorSteps(),
+		"logRetentionDays":    team.EffectiveLogRetentionDays(logTier),
 	}
 }
 

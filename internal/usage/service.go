@@ -50,6 +50,8 @@ type MonitoringUsage struct {
 type LogSearchUsage struct {
 	Tier                       entities.EntitlementTier `json:"tier"`
 	Enabled                    bool                     `json:"enabled"`
+	RetentionDays              int                      `json:"retentionDays"`
+	MaxRetentionDays           int                      `json:"maxRetentionDays"`
 	Quotas                     []QuotaItem              `json:"quotas"`
 	EventsIngested             int64                    `json:"eventsIngested"`
 	BytesIngested              int64                    `json:"bytesIngested"`
@@ -171,10 +173,34 @@ type TeamUsageResponse struct {
 	TopConsumers TopConsumers                `json:"topConsumers"`
 }
 
+type LogSettings struct {
+	RetentionDays         int                      `json:"retentionDays"`
+	DefaultRetentionDays  int                      `json:"defaultRetentionDays"`
+	MaxRetentionDays      int                      `json:"maxRetentionDays"`
+	ColdRetentionDays     int                      `json:"coldRetentionDays"`
+	Tier                  entities.EntitlementTier `json:"tier"`
+	CanCustomizeRetention bool                     `json:"canCustomizeRetention"`
+	RedactPII             bool                     `json:"redactPii"`
+	RedactCustomPatterns  []string                 `json:"redactCustomPatterns"`
+	DropDebug             bool                     `json:"dropDebug"`
+	DropHealthchecks      bool                     `json:"dropHealthchecks"`
+}
+
+type UpdateLogSettingsInput struct {
+	RetentionDays        *int
+	ColdRetentionDays    *int
+	RedactPII            *bool
+	RedactCustomPatterns *[]string
+	DropDebug            *bool
+	DropHealthchecks     *bool
+}
+
 type Service interface {
 	GetTeamUsage(ctx context.Context, teamID uint, from, to time.Time) (*TeamUsageResponse, error)
 	IncrementCounter(ctx context.Context, teamID uint, product entities.ProductSlug, metricKey string, delta int64) error
 	UpdateOverageSettings(ctx context.Context, teamID uint, allowOverage bool, spendCapCents *int) (*OverageSettings, error)
+	GetLogSettings(ctx context.Context, teamID uint) (*LogSettings, error)
+	UpdateLogSettings(ctx context.Context, teamID uint, input UpdateLogSettingsInput) (*LogSettings, error)
 }
 
 type serviceImpl struct {
@@ -1064,8 +1090,10 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 				StatusPageSubscribers: statusPageSubscribers,
 			},
 			LogSearch: LogSearchUsage{
-				Tier:    logEnt.Tier,
-				Enabled: logEnt.Enabled,
+				Tier:             logEnt.Tier,
+				Enabled:          logEnt.Enabled,
+				RetentionDays:    team.EffectiveLogRetentionDays(logEnt.Tier),
+				MaxRetentionDays: entities.MaxLogRetentionDays(logEnt.Tier),
 				Quotas: []QuotaItem{
 					logQuota,
 				},
@@ -1157,4 +1185,120 @@ func (s *serviceImpl) UpdateOverageSettings(
 		OverageSpendCapCents: spendCapCents,
 		Eligible:             isPaid,
 	}, nil
+}
+
+func (s *serviceImpl) resolveLogSearchTier(ctx context.Context, team *entities.Team) entities.EntitlementTier {
+	if isPlatformAdminTeam(ctx, s.db, team.ID) {
+		return entities.EntitlementTierEnterprise
+	}
+	tier := team.MaxEntitlementTier()
+	var ent entities.TeamEntitlement
+	if err := s.db.WithContext(ctx).Where("team_id = ? AND product = ?", team.ID, entities.ProductLogSearch).First(&ent).Error; err == nil {
+		if entities.TierRank(ent.Tier) > entities.TierRank(tier) {
+			tier = entities.NormalizeTier(string(ent.Tier))
+		}
+	}
+	return tier
+}
+
+func buildLogSettingsResponse(team *entities.Team, tier entities.EntitlementTier) *LogSettings {
+	patterns := team.LogRedactCustomPatterns
+	if patterns == nil {
+		patterns = []string{}
+	}
+	return &LogSettings{
+		RetentionDays:         team.EffectiveLogRetentionDays(tier),
+		DefaultRetentionDays:  entities.DefaultLogRetentionDays(tier),
+		MaxRetentionDays:      entities.MaxLogRetentionDays(tier),
+		ColdRetentionDays:     team.EffectiveLogColdRetentionDays(tier),
+		Tier:                  tier,
+		CanCustomizeRetention: tier == entities.EntitlementTierEnterprise,
+		RedactPII:             team.IsLogRedactPII(),
+		RedactCustomPatterns:  patterns,
+		DropDebug:             team.LogDropDebug,
+		DropHealthchecks:      team.LogDropHealthchecks,
+	}
+}
+
+func (s *serviceImpl) GetLogSettings(ctx context.Context, teamID uint) (*LogSettings, error) {
+	var team entities.Team
+	if err := s.db.WithContext(ctx).First(&team, teamID).Error; err != nil {
+		return nil, err
+	}
+	tier := s.resolveLogSearchTier(ctx, &team)
+	return buildLogSettingsResponse(&team, tier), nil
+}
+
+func (s *serviceImpl) UpdateLogSettings(ctx context.Context, teamID uint, input UpdateLogSettingsInput) (*LogSettings, error) {
+	var team entities.Team
+	if err := s.db.WithContext(ctx).First(&team, teamID).Error; err != nil {
+		return nil, err
+	}
+	tier := s.resolveLogSearchTier(ctx, &team)
+	maxDays := entities.MaxLogRetentionDays(tier)
+	maxColdDays := maxDays
+	if maxColdDays < 14 {
+		maxColdDays = 14
+	}
+
+	updates := map[string]interface{}{}
+	if input.RetentionDays != nil {
+		days := *input.RetentionDays
+		if days <= 0 {
+			updates["log_retention_days"] = nil
+			team.LogRetentionDays = nil
+		} else {
+			if days > maxDays {
+				return nil, fmt.Errorf("custom retention of %d days exceeds your %s plan maximum of %d days — upgrade Log Search to unlock longer retention", days, tier, maxDays)
+			}
+			updates["log_retention_days"] = days
+			team.LogRetentionDays = &days
+		}
+	}
+	if input.ColdRetentionDays != nil {
+		days := *input.ColdRetentionDays
+		if days <= 0 {
+			updates["log_cold_retention_days"] = nil
+			team.LogColdRetentionDays = nil
+		} else {
+			if days > maxColdDays {
+				return nil, fmt.Errorf("cold storage retention of %d days exceeds your %s plan maximum of %d days", days, tier, maxColdDays)
+			}
+			updates["log_cold_retention_days"] = days
+			team.LogColdRetentionDays = &days
+		}
+	}
+	if input.RedactPII != nil {
+		val := *input.RedactPII
+		updates["log_redact_pii"] = val
+		team.LogRedactPII = &val
+	}
+	if input.RedactCustomPatterns != nil {
+		cleaned := make([]string, 0, len(*input.RedactCustomPatterns))
+		for _, p := range *input.RedactCustomPatterns {
+			trimmed := strings.TrimSpace(p)
+			if trimmed != "" && len(trimmed) <= 256 && len(cleaned) < 25 {
+				cleaned = append(cleaned, trimmed)
+			}
+		}
+		rawJSON, _ := json.Marshal(cleaned)
+		updates["log_redact_custom_patterns"] = string(rawJSON)
+		team.LogRedactCustomPatterns = cleaned
+	}
+	if input.DropDebug != nil {
+		updates["log_drop_debug"] = *input.DropDebug
+		team.LogDropDebug = *input.DropDebug
+	}
+	if input.DropHealthchecks != nil {
+		updates["log_drop_healthchecks"] = *input.DropHealthchecks
+		team.LogDropHealthchecks = *input.DropHealthchecks
+	}
+
+	if len(updates) > 0 {
+		if err := s.db.WithContext(ctx).Model(&entities.Team{}).Where("id = ?", teamID).Updates(updates).Error; err != nil {
+			return nil, err
+		}
+	}
+
+	return buildLogSettingsResponse(&team, tier), nil
 }

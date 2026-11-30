@@ -5,12 +5,18 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"strings"
+	"time"
 
 	"github.com/opsway-io/backend/internal/entities"
 )
 
+var ErrKeyExpired = errors.New("api key has expired")
+
 type Service interface {
 	Create(ctx context.Context, teamID uint, name string) (plaintextKey string, err error)
+	CreateWithOptions(ctx context.Context, teamID uint, name string, scopes []string, expiresAt *time.Time) (plaintextKey string, err error)
 	GetByTeamID(ctx context.Context, teamID uint) (*[]entities.APIKey, error)
 	GetByPlaintext(ctx context.Context, plaintextKey string) (*entities.APIKey, error)
 	Delete(ctx context.Context, teamID, keyID uint) error
@@ -26,27 +32,61 @@ func NewService(repository Repository) Service {
 	}
 }
 
+func normalizeScopes(scopes []string) []string {
+	if len(scopes) == 0 {
+		return []string{"all"}
+	}
+	allowed := map[string]bool{
+		"all":    true,
+		"ingest": true,
+		"read":   true,
+		"mcp":    true,
+		"admin":  true,
+	}
+	out := make([]string, 0, len(scopes))
+	seen := make(map[string]bool)
+	for _, raw := range scopes {
+		s := strings.ToLower(strings.TrimSpace(raw))
+		if allowed[s] && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return []string{"all"}
+	}
+	return out
+}
+
 func (s *ServiceImpl) Create(ctx context.Context, teamID uint, name string) (string, error) {
-	// Generate random 32 byte key
-	b := make([]byte, 32)
-	_, err := rand.Read(b)
-	if err != nil {
+	return s.CreateWithOptions(ctx, teamID, name, nil, nil)
+}
+
+func (s *ServiceImpl) CreateWithOptions(ctx context.Context, teamID uint, name string, scopes []string, expiresAt *time.Time) (string, error) {
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	plaintextKey := hex.EncodeToString(b)
+	plaintextKey := "opsway_" + hex.EncodeToString(b)
 
-	// Hash the key for storage
 	hash := sha256.Sum256([]byte(plaintextKey))
 	keyHash := hex.EncodeToString(hash[:])
 
-	apiKey := &entities.APIKey{
-		TeamID:  teamID,
-		Name:    name,
-		KeyHash: keyHash,
+	prefix := plaintextKey
+	if len(prefix) > 13 {
+		prefix = prefix[:13] + "…"
 	}
 
-	err = s.repository.Create(ctx, apiKey)
-	if err != nil {
+	apiKey := &entities.APIKey{
+		TeamID:    teamID,
+		Name:      name,
+		Prefix:    prefix,
+		KeyHash:   keyHash,
+		Scopes:    normalizeScopes(scopes),
+		ExpiresAt: expiresAt,
+	}
+
+	if err := s.repository.Create(ctx, apiKey); err != nil {
 		return "", err
 	}
 
@@ -61,7 +101,16 @@ func (s *ServiceImpl) GetByPlaintext(ctx context.Context, plaintextKey string) (
 	hash := sha256.Sum256([]byte(plaintextKey))
 	keyHash := hex.EncodeToString(hash[:])
 
-	return s.repository.GetByHash(ctx, keyHash)
+	key, err := s.repository.GetByHash(ctx, keyHash)
+	if err != nil {
+		return nil, err
+	}
+	if key.ExpiresAt != nil && time.Now().UTC().After(*key.ExpiresAt) {
+		return nil, ErrKeyExpired
+	}
+	now := time.Now().UTC()
+	_ = s.repository.TouchLastUsed(ctx, key.ID, now)
+	return key, nil
 }
 
 func (s *ServiceImpl) Delete(ctx context.Context, teamID, keyID uint) error {

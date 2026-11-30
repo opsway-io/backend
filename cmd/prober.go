@@ -240,7 +240,7 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 		return
 	}
 
-	timeout := time.Duration(time.Second * 5)
+	timeout := time.Duration(m.Settings.GetTimeoutSeconds()) * time.Second
 	extractedVariables := make(map[string]string)
 
 	var overallRes *http.Result
@@ -263,7 +263,7 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 	for stepIdx, step := range m.Steps {
 		var res *http.Result
 
-		maxRetries := 3
+		maxRetries := int(m.Settings.GetRetryCount()) + 1
 		for attempt := 0; attempt < maxRetries; attempt++ {
 			err = nil
 			authFailed = false
@@ -304,7 +304,10 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 			case "REDIS":
 				res, err = redisProber.Probe(ctx, stepURL, timeout)
 			case "BROWSER":
-				browserTimeout := time.Duration(time.Second * 15)
+				browserTimeout := 15 * time.Second
+				if timeout > browserTimeout {
+					browserTimeout = timeout
+				}
 				res, err = browserProber.Probe(ctx, stepURL, stepBodyStr, browserTimeout)
 			default:
 				headers := make(map[string]string)
@@ -491,9 +494,12 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 		rc.Del(ctx, failKey)
 	}
 
+	failureThreshold := int64(m.Settings.GetFailureThreshold())
+	recoveryThreshold := int64(m.Settings.GetRecoveryThreshold())
+
 	hasConsensus := true
 	if len(availableLocations) > 1 {
-		requiredConsensus := int64(2)
+		requiredConsensus := int64(m.Settings.GetConsensusLocations())
 		if int64(len(availableLocations)) < requiredConsensus {
 			requiredConsensus = int64(len(availableLocations))
 		}
@@ -507,12 +513,12 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 	}
 
 	if failedCount > 0 {
-		if failCount == 3 && hasConsensus {
+		if failCount == failureThreshold && hasConsensus {
 			l.Info("failure threshold reached with multi-location consensus, triggering incident")
 			if err = triggerIncident(ctx, m, res, &allFailedAssertions, i); err != nil {
 				l.WithError(err).Error("failed to trigger incident")
 			}
-		} else if failCount > 3 && hasConsensus {
+		} else if failCount > failureThreshold && hasConsensus {
 			openIncidents, err := i.GetByMonitorIDWithAssertionPaginated(ctx, m.ID, nil, nil)
 			if err == nil && openIncidents != nil {
 				var unhandledFailures []entities.MonitorAssertion
@@ -565,7 +571,7 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 	} else {
 		assertionOkCount, _ := rc.Incr(ctx, assertionOkKey).Result()
 		rc.Expire(ctx, assertionOkKey, 30*time.Minute)
-		if assertionOkCount >= 2 {
+		if assertionOkCount >= recoveryThreshold {
 			openIncidents, err := i.GetByMonitorIDWithAssertionPaginated(ctx, m.ID, nil, nil)
 			if err == nil && openIncidents != nil {
 				for _, inc := range *openIncidents {
@@ -608,7 +614,7 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 			}
 		}
 
-		if !hasOpenDownIncident && failCount >= 3 && hasConsensus {
+		if !hasOpenDownIncident && failCount >= failureThreshold && hasConsensus {
 			l.Info("target is down and failure threshold reached with consensus, triggering incident")
 			desc := formatTargetDownDescription(m, failCount, res, lastProbeErr)
 			downIncidents := []entities.Incident{{
@@ -628,10 +634,10 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 		downOkCount, _ := rc.Incr(ctx, downOkKey).Result()
 		rc.Expire(ctx, downOkKey, 30*time.Minute)
 		openIncidents, err := i.GetByMonitorIDWithAssertionPaginated(ctx, m.ID, nil, nil)
-		if err == nil && openIncidents != nil && downOkCount >= 2 {
+		if err == nil && openIncidents != nil && downOkCount >= recoveryThreshold {
 			for _, inc := range *openIncidents {
 				if inc.Title == "Target Down" && !inc.Resolved {
-					l.Info("target responded for 2 consecutive checks, resolving open Target Down incident")
+					l.Info("target responded for consecutive healthy checks, resolving open Target Down incident")
 					inc.Incident.Resolved = true
 					now := time.Now()
 					inc.Incident.ResolvedAt = &now
@@ -642,7 +648,18 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 			}
 		}
 
-		anomalyResp, err := checkAnomaly(ctx, forecasterConfig, m.TeamID, m.ID, res)
+		anomalyStreakRequired := forecasterConfig.streakThreshold()
+		switch m.Settings.GetAnomalySensitivity() {
+		case "HIGH":
+			anomalyStreakRequired = 3
+		case "LOW":
+			anomalyStreakRequired = 8
+		}
+
+		var anomalyResp *ForecasterPredictResponse
+		if m.Settings.IsAnomalyDetectionEnabled() {
+			anomalyResp, err = checkAnomaly(ctx, forecasterConfig, m.TeamID, m.ID, res)
+		}
 		if err != nil {
 			l.WithError(err).Error("failed to check for anomaly")
 		} else if anomalyResp != nil && len(anomalyResp.Anomalies) > 0 && anomalyResp.Anomalies[0] {
@@ -660,7 +677,7 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 				}
 			}
 
-			if !hasOpenAnomalyIncident && anomalyFailCount >= forecasterConfig.streakThreshold() {
+			if !hasOpenAnomalyIncident && anomalyFailCount >= anomalyStreakRequired {
 				inCooldown, _ := rc.Exists(ctx, anomalyCooldownKey).Result()
 				if inCooldown > 0 {
 					l.WithField("consecutive_anomalies", anomalyFailCount).Info("anomaly streak detected during post-resolution cooldown, suppressing new incident")
@@ -739,7 +756,7 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 			}
 		}
 
-		if !hasOpenAuthIncident && failCount >= 3 && hasConsensus {
+		if !hasOpenAuthIncident && failCount >= failureThreshold && hasConsensus {
 			l.Info("authentication failed and threshold reached with consensus, triggering incident")
 			descStr := formatAuthFailedDescription(m, res, lastAuthErr)
 			authIncident := entities.Incident{

@@ -290,14 +290,24 @@ func (s *serviceImpl) UpdateAgentConfig(ctx context.Context, teamID uint, incomi
 		cfg.ActionNotificationChannels = incoming.ActionNotificationChannels
 	}
 	cfg.ByoaWebhookURL = incoming.ByoaWebhookURL
-	if incoming.ByoaWebhookSecret != nil && *incoming.ByoaWebhookSecret != "" && *incoming.ByoaWebhookSecret != "********" {
-		cfg.ByoaWebhookSecret = incoming.ByoaWebhookSecret
+	if incoming.ByoaWebhookSecret != nil && *incoming.ByoaWebhookSecret != "********" {
+		trimmed := strings.TrimSpace(*incoming.ByoaWebhookSecret)
+		if trimmed == "" {
+			cfg.ByoaWebhookSecret = nil
+		} else {
+			cfg.ByoaWebhookSecret = &trimmed
+		}
 	}
 	cfg.CustomLLMProvider = incoming.CustomLLMProvider
 	cfg.CustomLLMBaseURL = incoming.CustomLLMBaseURL
 	cfg.CustomLLMModel = incoming.CustomLLMModel
-	if incoming.CustomLLMAPIKey != nil && *incoming.CustomLLMAPIKey != "" && *incoming.CustomLLMAPIKey != "********" {
-		cfg.CustomLLMAPIKey = incoming.CustomLLMAPIKey
+	if incoming.CustomLLMAPIKey != nil && *incoming.CustomLLMAPIKey != "********" {
+		trimmed := strings.TrimSpace(*incoming.CustomLLMAPIKey)
+		if trimmed == "" {
+			cfg.CustomLLMAPIKey = nil
+		} else {
+			cfg.CustomLLMAPIKey = &trimmed
+		}
 	}
 	if incoming.ExternalMCPServers != nil {
 		cfg.ExternalMCPServers = incoming.ExternalMCPServers

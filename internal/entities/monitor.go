@@ -85,6 +85,14 @@ type MonitorSettings struct {
 	LogSearchQueryFilter *string  `json:"logSearchQueryFilter,omitempty"`
 	InvestigationPolicy  string   `gorm:"not null;default:'AUTO'" json:"investigationPolicy"`
 
+	TimeoutSeconds          *uint  `gorm:"default:null" json:"timeoutSeconds,omitempty"`
+	RetryCount              *uint  `gorm:"default:null" json:"retryCount,omitempty"`
+	FailureThreshold        *uint  `gorm:"default:null" json:"failureThreshold,omitempty"`
+	RecoveryThreshold       *uint  `gorm:"default:null" json:"recoveryThreshold,omitempty"`
+	ConsensusLocations      *uint  `gorm:"default:null" json:"consensusLocations,omitempty"`
+	AnomalyDetectionEnabled *bool  `gorm:"default:null" json:"anomalyDetectionEnabled,omitempty"`
+	AnomalySensitivity      string `gorm:"not null;default:'MEDIUM'" json:"anomalySensitivity"`
+
 	SslExpiryNotifiedAt    *time.Time `gorm:"index"`
 	DomainExpiryNotifiedAt *time.Time `gorm:"index"`
 
@@ -184,6 +192,75 @@ func (ms *MonitorSettings) GetFrequencySeconds() uint64 {
 
 func (ms *MonitorSettings) SetFrequencySeconds(seconds uint64) {
 	ms.Frequency = time.Duration(seconds) * time.Second
+}
+
+func (ms *MonitorSettings) GetTimeoutSeconds() uint {
+	if ms == nil || ms.TimeoutSeconds == nil || *ms.TimeoutSeconds == 0 {
+		return 5
+	}
+	if *ms.TimeoutSeconds > 60 {
+		return 60
+	}
+	return *ms.TimeoutSeconds
+}
+
+func (ms *MonitorSettings) GetRetryCount() uint {
+	if ms == nil || ms.RetryCount == nil {
+		return 2
+	}
+	if *ms.RetryCount > 5 {
+		return 5
+	}
+	return *ms.RetryCount
+}
+
+func (ms *MonitorSettings) GetFailureThreshold() uint {
+	if ms == nil || ms.FailureThreshold == nil || *ms.FailureThreshold == 0 {
+		return 3
+	}
+	if *ms.FailureThreshold > 10 {
+		return 10
+	}
+	return *ms.FailureThreshold
+}
+
+func (ms *MonitorSettings) GetRecoveryThreshold() uint {
+	if ms == nil || ms.RecoveryThreshold == nil || *ms.RecoveryThreshold == 0 {
+		return 2
+	}
+	if *ms.RecoveryThreshold > 10 {
+		return 10
+	}
+	return *ms.RecoveryThreshold
+}
+
+func (ms *MonitorSettings) GetConsensusLocations() uint {
+	if ms == nil || ms.ConsensusLocations == nil || *ms.ConsensusLocations == 0 {
+		return 2
+	}
+	if *ms.ConsensusLocations > 10 {
+		return 10
+	}
+	return *ms.ConsensusLocations
+}
+
+func (ms *MonitorSettings) IsAnomalyDetectionEnabled() bool {
+	if ms == nil || ms.AnomalyDetectionEnabled == nil {
+		return true
+	}
+	return *ms.AnomalyDetectionEnabled
+}
+
+func (ms *MonitorSettings) GetAnomalySensitivity() string {
+	if ms == nil {
+		return "MEDIUM"
+	}
+	switch ms.AnomalySensitivity {
+	case "LOW", "MEDIUM", "HIGH":
+		return ms.AnomalySensitivity
+	default:
+		return "MEDIUM"
+	}
 }
 
 type MonitorAssertion struct {

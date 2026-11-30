@@ -3,6 +3,7 @@ package users
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -23,6 +24,7 @@ type GetUserResponse struct {
 	Name            string                `json:"name"`
 	DisplayName     *string               `json:"displayName"`
 	Email           string                `json:"email"`
+	PhoneNumber     *string               `json:"phoneNumber,omitempty"`
 	AvatarURL       *string               `json:"avatarUrl"`
 	Teams           []GetUserResponseTeam `json:"teams"`
 	HasPassword     bool                  `json:"hasPassword"`
@@ -77,11 +79,18 @@ func newGetUserResponse(u *entities.User, userService user.Service, teamService 
 		}
 	}
 
+	var phoneNumber *string
+	if u.PhoneNumber != nil && strings.TrimSpace(*u.PhoneNumber) != "" {
+		trimmed := strings.TrimSpace(*u.PhoneNumber)
+		phoneNumber = &trimmed
+	}
+
 	res := GetUserResponse{
 		ID:              u.ID,
 		Name:            u.Name,
 		DisplayName:     u.DisplayName,
 		Email:           u.Email,
+		PhoneNumber:     phoneNumber,
 		HasPassword:     u.PasswordHash != nil,
 		IsPlatformOwner: u.IsPlatformOwner,
 		Teams:           teams,
@@ -97,10 +106,11 @@ func newGetUserResponse(u *entities.User, userService user.Service, teamService 
 }
 
 type PutUserRequest struct {
-	UserID      uint   `param:"userId" validate:"required,numeric,gt=0"`
-	Name        string `json:"name" validate:"required,min=1,max=255"`
-	DisplayName string `json:"displayName" validate:"required,min=0,max=255"`
-	Email       string `json:"email" validate:"required,email"`
+	UserID      uint    `param:"userId" validate:"required,numeric,gt=0"`
+	Name        string  `json:"name" validate:"required,min=1,max=255"`
+	DisplayName string  `json:"displayName" validate:"required,min=0,max=255"`
+	Email       string  `json:"email" validate:"required,email"`
+	PhoneNumber *string `json:"phoneNumber" validate:"omitempty,max=64"`
 }
 
 func (h *Handlers) PutUser(c hs.AuthenticatedContext) error {
@@ -111,10 +121,17 @@ func (h *Handlers) PutUser(c hs.AuthenticatedContext) error {
 		return echo.ErrBadRequest
 	}
 
+	var phonePtr *string
+	if req.PhoneNumber != nil {
+		trimmed := strings.TrimSpace(*req.PhoneNumber)
+		phonePtr = &trimmed
+	}
+
 	u := &entities.User{
 		ID:          req.UserID,
 		Name:        req.Name,
 		DisplayName: &req.DisplayName,
+		PhoneNumber: phonePtr,
 	}
 	u.SetEmail(req.Email)
 

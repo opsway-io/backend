@@ -51,6 +51,7 @@ func Register(
 	teamsGroup.GET("", AuthHandler(h.GetTeam))
 	teamsGroup.PUT("", AuthHandler(h.PutTeam), AllowedRoles(mw.UserRoleOwner, mw.UserRoleAdmin))
 	teamsGroup.DELETE("", AuthHandler(h.DeleteTeam), AllowedRoles(mw.UserRoleOwner))
+	teamsGroup.POST("/integrations/test", AuthHandler(h.PostTestTeamIntegration), AllowedRoles(mw.UserRoleOwner, mw.UserRoleAdmin))
 
 	teamsGroup.GET("/users", AuthHandler(h.GetTeamUsers))
 	teamsGroup.DELETE("/users/:userId", AuthHandler(h.DeleteTeamUser), AllowedRoles(mw.UserRoleOwner, mw.UserRoleAdmin))

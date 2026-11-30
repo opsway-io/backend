@@ -10,7 +10,9 @@ import (
 func TeamsAndUsers(db *gorm.DB) {
 	// Teams
 	t := entities.Team{
-		Name: "opsway",
+		Name:                "opsway",
+		WeeklyReportEnabled: pointer.Bool(true),
+		LogRedactPII:        pointer.Bool(true),
 	}
 	db.FirstOrCreate(&t)
 

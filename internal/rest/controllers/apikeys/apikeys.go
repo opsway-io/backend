@@ -2,6 +2,7 @@ package apikeys
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/entities"
@@ -18,9 +19,13 @@ type GetApiKeysResponse struct {
 }
 
 type GetApiKeysResponseApiKey struct {
-	ID        uint   `json:"id"`
-	Name      string `json:"name"`
-	CreatedAt string `json:"createdAt"`
+	ID         uint     `json:"id"`
+	Name       string   `json:"name"`
+	Prefix     string   `json:"prefix"`
+	Scopes     []string `json:"scopes"`
+	ExpiresAt  *string  `json:"expiresAt,omitempty"`
+	LastUsedAt *string  `json:"lastUsedAt,omitempty"`
+	CreatedAt  string   `json:"createdAt"`
 }
 
 func (h *Handlers) GetApiKeys(c hs.AuthenticatedContext) error {
@@ -47,10 +52,32 @@ func (h *Handlers) newGetApiKeysResponse(keys *[]entities.APIKey) *GetApiKeysRes
 	}
 
 	for i, k := range *keys {
+		prefix := k.Prefix
+		if prefix == "" {
+			prefix = "opsway_…"
+		}
+		scopes := k.Scopes
+		if len(scopes) == 0 {
+			scopes = []string{"all"}
+		}
+		var expiresAt *string
+		if k.ExpiresAt != nil {
+			formatted := k.ExpiresAt.UTC().Format(time.RFC3339)
+			expiresAt = &formatted
+		}
+		var lastUsedAt *string
+		if k.LastUsedAt != nil {
+			formatted := k.LastUsedAt.UTC().Format(time.RFC3339)
+			lastUsedAt = &formatted
+		}
 		resp.ApiKeys[i] = GetApiKeysResponseApiKey{
-			ID:        k.ID,
-			Name:      k.Name,
-			CreatedAt: k.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
+			ID:         k.ID,
+			Name:       k.Name,
+			Prefix:     prefix,
+			Scopes:     scopes,
+			ExpiresAt:  expiresAt,
+			LastUsedAt: lastUsedAt,
+			CreatedAt:  k.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
 		}
 	}
 
@@ -58,12 +85,15 @@ func (h *Handlers) newGetApiKeysResponse(keys *[]entities.APIKey) *GetApiKeysRes
 }
 
 type PostApiKeyRequest struct {
-	TeamID uint   `param:"teamId" validate:"required,numeric,gte=0"`
-	Name   string `json:"name" validate:"required,max=255"`
+	TeamID        uint     `param:"teamId" validate:"required,numeric,gte=0"`
+	Name          string   `json:"name" validate:"required,max=255"`
+	Scopes        []string `json:"scopes"`
+	ExpiresInDays *int     `json:"expiresInDays"`
 }
 
 type PostApiKeyResponse struct {
 	PlaintextKey string `json:"plaintextKey"`
+	Key          string `json:"key"`
 }
 
 func (h *Handlers) PostApiKey(c hs.AuthenticatedContext) error {
@@ -73,7 +103,17 @@ func (h *Handlers) PostApiKey(c hs.AuthenticatedContext) error {
 		return echo.ErrBadRequest
 	}
 
-	plaintextKey, err := h.ApiKeyService.Create(c.Request().Context(), req.TeamID, req.Name)
+	var expiresAt *time.Time
+	if req.ExpiresInDays != nil && *req.ExpiresInDays > 0 {
+		days := *req.ExpiresInDays
+		if days > 3650 {
+			days = 3650
+		}
+		exp := time.Now().UTC().Add(time.Duration(days) * 24 * time.Hour)
+		expiresAt = &exp
+	}
+
+	plaintextKey, err := h.ApiKeyService.CreateWithOptions(c.Request().Context(), req.TeamID, req.Name, req.Scopes, expiresAt)
 	if err != nil {
 		c.Log.WithError(err).Error("failed to create api key")
 		return echo.ErrInternalServerError
@@ -81,6 +121,7 @@ func (h *Handlers) PostApiKey(c hs.AuthenticatedContext) error {
 
 	return c.JSON(http.StatusCreated, PostApiKeyResponse{
 		PlaintextKey: plaintextKey,
+		Key:          plaintextKey,
 	})
 }
 

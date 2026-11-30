@@ -79,11 +79,16 @@ func Register(
 	teamGroup.PUT("/entitlements", AuthHandler(h.PutEntitlement))
 	teamGroup.GET("/usage", AuthHandler(h.GetTeamUsage))
 	teamGroup.PUT("/overage-settings", AuthHandler(h.PutOverageSettings))
+	teamGroup.GET("/log-settings", AuthHandler(h.GetLogSettings), logSearchMW...)
+	teamGroup.PUT("/log-settings", AuthHandler(h.PutLogSettings), logSearchMW...)
 	teamGroup.PUT("/pantomath/active-product", AuthHandler(h.PutActivePantomathProduct), pantomathMW...)
 	teamGroup.POST("/pantomath/query", AuthHandler(h.PostPantomathQuery), pantomathMW...)
 	teamGroup.POST("/pantomath/products", AuthHandler(h.PostCreatePantomathProduct), pantomathMW...)
+	teamGroup.DELETE("/pantomath/products/:product", AuthHandler(h.DeletePantomathProduct), pantomathMW...)
+	teamGroup.POST("/pantomath/products/:product/sync", AuthHandler(h.PostSyncPantomathProduct), pantomathMW...)
 	teamGroup.POST("/pantomath/products/:product/repos", AuthHandler(h.PostAddPantomathProductRepos), pantomathMW...)
 	teamGroup.GET("/pantomath/products/:product/repos", AuthHandler(h.GetPantomathProductRepos), pantomathMW...)
+	teamGroup.DELETE("/pantomath/products/:product/repos", AuthHandler(h.DeletePantomathProductRepo), pantomathMW...)
 
 	// Cross-Product Service Catalog
 	teamGroup.GET("/service-catalog", AuthHandler(h.GetServiceCatalog))
@@ -105,6 +110,7 @@ func Register(
 	root.GET("/internal/agent-triggers", h.GetInternalAgentTriggers)
 	root.POST("/internal/agent-events", h.PostInternalAgentEvent)
 	root.GET("/internal/quota-state", h.GetInternalQuotaState)
+	root.POST("/internal/validate-api-key", h.PostInternalValidateAPIKey)
 
 	// Incident Investigations & Remediation Actions
 	teamGroup.GET("/investigations", AuthHandler(h.GetTeamInvestigations), agentMW...)

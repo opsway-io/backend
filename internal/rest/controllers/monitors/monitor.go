@@ -39,13 +39,20 @@ type MonitorStep struct {
 }
 
 type MonitorSettings struct {
-	FrequencySeconds     uint64              `json:"frequencySeconds" validate:"required,numeric,gte=10"`
-	Auth                 MonitorSettingsAuth `json:"auth" validate:"required"`
-	TLS                  MonitorSettingsTLS  `json:"tls" validate:"required"`
-	Locations            []string            `json:"locations" validate:"required,dive,location"`
-	LogSearchServices    []string            `json:"logSearchServices,omitempty"`
-	LogSearchQueryFilter *string             `json:"logSearchQueryFilter,omitempty"`
-	InvestigationPolicy  string              `json:"investigationPolicy,omitempty"`
+	FrequencySeconds        uint64              `json:"frequencySeconds" validate:"required,numeric,gte=10"`
+	Auth                    MonitorSettingsAuth `json:"auth" validate:"required"`
+	TLS                     MonitorSettingsTLS  `json:"tls" validate:"required"`
+	Locations               []string            `json:"locations" validate:"required,dive,location"`
+	LogSearchServices       []string            `json:"logSearchServices,omitempty"`
+	LogSearchQueryFilter    *string             `json:"logSearchQueryFilter,omitempty"`
+	InvestigationPolicy     string              `json:"investigationPolicy,omitempty"`
+	TimeoutSeconds          *uint               `json:"timeoutSeconds,omitempty"`
+	RetryCount              *uint               `json:"retryCount,omitempty"`
+	FailureThreshold        *uint               `json:"failureThreshold,omitempty"`
+	RecoveryThreshold       *uint               `json:"recoveryThreshold,omitempty"`
+	ConsensusLocations      *uint               `json:"consensusLocations,omitempty"`
+	AnomalyDetectionEnabled *bool               `json:"anomalyDetectionEnabled,omitempty"`
+	AnomalySensitivity      string              `json:"anomalySensitivity,omitempty"`
 }
 
 type MonitorSettingsTeardown struct {
@@ -234,10 +241,17 @@ func newGetMonitorsResponse(monitors *[]monitor.MonitorWithTotalCount, stats *[]
 						Username:     m.Settings.Auth.Username,
 						Password:     m.Settings.Auth.Password,
 					},
-					Locations:            locations,
-					LogSearchServices:    m.Settings.LogSearchServices,
-					LogSearchQueryFilter: m.Settings.LogSearchQueryFilter,
-					InvestigationPolicy:  m.Settings.InvestigationPolicy,
+					Locations:               locations,
+					LogSearchServices:       m.Settings.LogSearchServices,
+					LogSearchQueryFilter:    m.Settings.LogSearchQueryFilter,
+					InvestigationPolicy:     m.Settings.InvestigationPolicy,
+					TimeoutSeconds:          m.Settings.TimeoutSeconds,
+					RetryCount:              m.Settings.RetryCount,
+					FailureThreshold:        m.Settings.FailureThreshold,
+					RecoveryThreshold:       m.Settings.RecoveryThreshold,
+					ConsensusLocations:      m.Settings.ConsensusLocations,
+					AnomalyDetectionEnabled: m.Settings.AnomalyDetectionEnabled,
+					AnomalySensitivity:      m.Settings.GetAnomalySensitivity(),
 				},
 				Steps: steps,
 			},
@@ -387,10 +401,17 @@ func newGetMonitorResponse(m *entities.Monitor, stats *check.MonitorStats) (*Get
 					Username:     m.Settings.Auth.Username,
 					Password:     m.Settings.Auth.Password,
 				},
-				Locations:            locations,
-				LogSearchServices:    m.Settings.LogSearchServices,
-				LogSearchQueryFilter: m.Settings.LogSearchQueryFilter,
-				InvestigationPolicy:  m.Settings.InvestigationPolicy,
+				Locations:               locations,
+				LogSearchServices:       m.Settings.LogSearchServices,
+				LogSearchQueryFilter:    m.Settings.LogSearchQueryFilter,
+				InvestigationPolicy:     m.Settings.InvestigationPolicy,
+				TimeoutSeconds:          m.Settings.TimeoutSeconds,
+				RetryCount:              m.Settings.RetryCount,
+				FailureThreshold:        m.Settings.FailureThreshold,
+				RecoveryThreshold:       m.Settings.RecoveryThreshold,
+				ConsensusLocations:      m.Settings.ConsensusLocations,
+				AnomalyDetectionEnabled: m.Settings.AnomalyDetectionEnabled,
+				AnomalySensitivity:      m.Settings.GetAnomalySensitivity(),
 			},
 			Steps: steps,
 		},
@@ -541,10 +562,17 @@ func (h *Handlers) PostMonitor(c hs.AuthenticatedContext) error {
 				Username:     req.Settings.Auth.Username,
 				Password:     req.Settings.Auth.Password,
 			},
-			Locations:            req.Settings.Locations,
-			LogSearchServices:    req.Settings.LogSearchServices,
-			LogSearchQueryFilter: req.Settings.LogSearchQueryFilter,
-			InvestigationPolicy:  req.Settings.InvestigationPolicy,
+			Locations:               req.Settings.Locations,
+			LogSearchServices:       req.Settings.LogSearchServices,
+			LogSearchQueryFilter:    req.Settings.LogSearchQueryFilter,
+			InvestigationPolicy:     req.Settings.InvestigationPolicy,
+			TimeoutSeconds:          req.Settings.TimeoutSeconds,
+			RetryCount:              req.Settings.RetryCount,
+			FailureThreshold:        req.Settings.FailureThreshold,
+			RecoveryThreshold:       req.Settings.RecoveryThreshold,
+			ConsensusLocations:      req.Settings.ConsensusLocations,
+			AnomalyDetectionEnabled: req.Settings.AnomalyDetectionEnabled,
+			AnomalySensitivity:      req.Settings.AnomalySensitivity,
 		},
 		Steps: steps,
 	}
@@ -733,10 +761,17 @@ func (h *Handlers) PutMonitor(c hs.AuthenticatedContext) error {
 				Username:     req.Settings.Auth.Username,
 				Password:     req.Settings.Auth.Password,
 			},
-			Locations:            req.Settings.Locations,
-			LogSearchServices:    req.Settings.LogSearchServices,
-			LogSearchQueryFilter: req.Settings.LogSearchQueryFilter,
-			InvestigationPolicy:  req.Settings.InvestigationPolicy,
+			Locations:               req.Settings.Locations,
+			LogSearchServices:       req.Settings.LogSearchServices,
+			LogSearchQueryFilter:    req.Settings.LogSearchQueryFilter,
+			InvestigationPolicy:     req.Settings.InvestigationPolicy,
+			TimeoutSeconds:          req.Settings.TimeoutSeconds,
+			RetryCount:              req.Settings.RetryCount,
+			FailureThreshold:        req.Settings.FailureThreshold,
+			RecoveryThreshold:       req.Settings.RecoveryThreshold,
+			ConsensusLocations:      req.Settings.ConsensusLocations,
+			AnomalyDetectionEnabled: req.Settings.AnomalyDetectionEnabled,
+			AnomalySensitivity:      req.Settings.AnomalySensitivity,
 		},
 		Steps: steps,
 	}
