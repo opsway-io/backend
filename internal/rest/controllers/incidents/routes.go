@@ -58,4 +58,5 @@ func Register(
 	monitorsGroup.PATCH("/:incidentId/visibility", AuthHandler(h.PatchVisibilityIncident))
 	monitorsGroup.GET("/:incidentId/alerts", AuthHandler(h.GetIncidentAlerts))
 	monitorsGroup.GET("/:incidentId/occurrences", AuthHandler(h.GetIncidentOccurrences))
+	monitorsGroup.POST("/:incidentId/issue", AuthHandler(h.CreateIncidentIssue))
 }
