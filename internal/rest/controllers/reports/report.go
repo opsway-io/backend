@@ -116,10 +116,11 @@ func (h *Handlers) newGetReportResponse(reports *[]entities.Report) *GetReportsR
 }
 
 type PostReportsRequest struct {
-	TeamID     uint   `param:"teamId" validate:"required,numeric,gte=0"`
-	ReportType string `json:"reportType" validate:"required,oneof=UPTIME PERFORMANCE INCIDENT ALL CUSTOM"`
-	Start      string `json:"start" validate:"required"`
-	End        string `json:"end" validate:"required"`
+	TeamID     uint     `param:"teamId" validate:"required,numeric,gte=0"`
+	ReportType string   `json:"reportType" validate:"required,oneof=UPTIME PERFORMANCE INCIDENT ALL CUSTOM"`
+	Sections   []string `json:"sections,omitempty" validate:"omitempty,dive,oneof=UPTIME PERFORMANCE INCIDENT"`
+	Start      string   `json:"start" validate:"required"`
+	End        string   `json:"end" validate:"required"`
 }
 
 func (h *Handlers) CreateReport(c hs.AuthenticatedContext) error {
@@ -148,6 +149,7 @@ func (h *Handlers) CreateReport(c hs.AuthenticatedContext) error {
 		ReportID:   report.ID,
 		TeamID:     req.TeamID,
 		ReportType: req.ReportType,
+		Sections:   req.Sections,
 		Start:      req.Start,
 		End:        req.End,
 	})

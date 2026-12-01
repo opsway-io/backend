@@ -129,9 +129,26 @@ func (w *weeklyWorker) sendReportForTeam(ctx context.Context, teamID uint, monit
 	monitorsUp := 0
 	monitorsDown := 0
 
+	downMonitorIDs := make(map[uint]struct{})
+	resolvedFalse := false
+	activeIncidents, err := w.incidentService.GetByTeamIDAndStatusPaginated(ctx, teamID, &resolvedFalse, nil, nil)
+	if err != nil {
+		w.logger.WithError(err).Warn("failed to get active incidents for weekly report")
+	} else if activeIncidents != nil {
+		for _, inc := range *activeIncidents {
+			if inc.MonitorID != nil {
+				downMonitorIDs[*inc.MonitorID] = struct{}{}
+			}
+		}
+	}
+
 	for _, m := range monitors {
 		if m.State == entities.MonitorStateActive { // Active
-			monitorsUp++
+			if _, isDown := downMonitorIDs[m.ID]; isDown {
+				monitorsDown++
+			} else {
+				monitorsUp++
+			}
 		}
 	}
 
@@ -150,6 +167,7 @@ func (w *weeklyWorker) sendReportForTeam(ctx context.Context, teamID uint, monit
 	resolvedIncidents := 0
 	for _, inc := range *incidentStats {
 		totalIncidents += inc.Count
+		resolvedIncidents += inc.ResolvedCount
 	}
 
 	// 3. Get team users

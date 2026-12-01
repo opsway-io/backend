@@ -42,8 +42,9 @@ func (Report) TableName() string {
 }
 
 type MonitorIncident struct {
-	MonitorID uint `json:"monitorId"`
-	Count     int  `json:"count"`
+	MonitorID     uint `json:"monitorId"`
+	Count         int  `json:"count"`
+	ResolvedCount int  `json:"resolvedCount,omitempty"`
 }
 
 type ReportData struct {

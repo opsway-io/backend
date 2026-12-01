@@ -173,7 +173,8 @@ func (r *RepositoryImpl) GetByTeamIDMonitorsIncidentStats(ctx context.Context, t
 		ctx,
 	).Table("incidents").Select(`
 		monitor_id, 
-		count(id) as count`).
+		count(id) as count,
+		count(CASE WHEN resolved = true THEN 1 END) as resolved_count`).
 		Where("team_id = ?", teamID).
 		Where("monitor_id IS NOT NULL").
 		Where("created_at BETWEEN ? AND ?", start, end).

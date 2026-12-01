@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/gammazero/workerpool"
@@ -122,10 +123,9 @@ func runReport(cmd *cobra.Command, args []string) {
 				}
 
 				var reportData entities.ReportData
+				includeUptime, includePerformance, includeIncident := resolveReportSections(task.ReportType, task.Sections)
 
-				// Logic to generate the report data
-				switch task.ReportType {
-				case "UPTIME", "ALL":
+				if includeUptime {
 					uptimeReport, err := httpResultService.GetByTeamIDMonitorsUptime(ctx, task.TeamID, task.Start, task.End)
 					if err != nil {
 						l.WithError(err).Error("failed to get uptime report")
@@ -135,11 +135,9 @@ func runReport(cmd *cobra.Command, args []string) {
 						return
 					}
 					reportData.Uptime = uptimeReport
-					if task.ReportType != "ALL" {
-						break
-					}
-					fallthrough
-				case "PERFORMANCE":
+				}
+
+				if includePerformance {
 					performanceReport, err := httpResultService.GetByTeamIDMonitorsPerformance(ctx, task.TeamID, task.Start, task.End)
 					if err != nil {
 						l.WithError(err).Error("failed to get performance report")
@@ -149,11 +147,9 @@ func runReport(cmd *cobra.Command, args []string) {
 						return
 					}
 					reportData.Performance = performanceReport
-					if task.ReportType != "ALL" {
-						break
-					}
-					fallthrough
-				case "INCIDENT":
+				}
+
+				if includeIncident {
 					incidentReport, err := incidentService.GetByTeamIDMonitorsIncidentStats(ctx, task.TeamID, task.Start, task.End)
 					if err != nil {
 						l.WithError(err).Error("failed to get incident report")
@@ -189,4 +185,37 @@ func runReport(cmd *cobra.Command, args []string) {
 
 	l.Info("Shutting down report generator...")
 	wp.StopWait()
+}
+
+func resolveReportSections(reportType string, sections []string) (includeUptime, includePerformance, includeIncident bool) {
+	switch strings.ToUpper(strings.TrimSpace(reportType)) {
+	case "UPTIME":
+		return true, false, false
+	case "PERFORMANCE":
+		return false, true, false
+	case "INCIDENT":
+		return false, false, true
+	case "ALL":
+		return true, true, true
+	case "CUSTOM":
+		if len(sections) == 0 {
+			return true, true, true
+		}
+		for _, s := range sections {
+			switch strings.ToUpper(strings.TrimSpace(s)) {
+			case "UPTIME":
+				includeUptime = true
+			case "PERFORMANCE":
+				includePerformance = true
+			case "INCIDENT":
+				includeIncident = true
+			}
+		}
+		if !includeUptime && !includePerformance && !includeIncident {
+			return true, true, true
+		}
+		return includeUptime, includePerformance, includeIncident
+	default:
+		return false, false, false
+	}
 }
