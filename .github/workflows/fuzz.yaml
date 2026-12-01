@@ -1,0 +1,36 @@
+name: Go Fuzz Testing
+
+permissions:
+  contents: read
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch: {}
+
+jobs:
+  fuzz:
+    name: Native Go Fuzzing
+    runs-on: arc-runner-set
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Fuzz entities
+        run: |
+          go test -fuzz=FuzzReportFrom -fuzztime=10s ./internal/entities
+          go test -fuzz=FuzzReportStatusFrom -fuzztime=10s ./internal/entities
+          go test -fuzz=FuzzGetMonitorStateEnumFromString -fuzztime=10s ./internal/entities
+
+      - name: Fuzz prober
+        run: go test -fuzz=FuzzExtractCountryCode -fuzztime=10s ./internal/prober
+
+      - name: Fuzz report sections
+        run: go test -fuzz=FuzzResolveReportSections -fuzztime=10s ./cmd
+
+      - name: Fuzz OpenAPI spec parsing
+        run: go test -fuzz=FuzzOpenAPISpecParsing -fuzztime=10s ./internal/rest/controllers/monitors
