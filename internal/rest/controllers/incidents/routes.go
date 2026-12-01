@@ -49,6 +49,7 @@ func Register(
 
 	monitorsGroup.GET("", AuthHandler(h.GetIncidents))
 	monitorsGroup.GET("/overview", AuthHandler(h.GetIncidents))
+	monitorsGroup.GET("/analytics", AuthHandler(h.GetIncidentAnalytics))
 	monitorsGroup.GET("/monitor/:monitorId", AuthHandler(h.GetMonitorIncidents))
 	monitorsGroup.GET("/:incidentId", AuthHandler(h.GetIncident))
 	monitorsGroup.PATCH("/:incidentId/resolved", AuthHandler(h.PatchSolveIncident))
