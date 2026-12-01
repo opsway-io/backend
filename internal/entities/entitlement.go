@@ -12,6 +12,9 @@ const (
 	ProductLogSearch    ProductSlug = "log_search"
 	ProductPantomath    ProductSlug = "pantomath"
 	ProductManagedAgent ProductSlug = "managed_agent"
+	ProductSchedule     ProductSlug = "schedule"
+	ProductPlatform     ProductSlug = "platform"
+	ProductWebhook      ProductSlug = "webhook"
 )
 
 type EntitlementTier string

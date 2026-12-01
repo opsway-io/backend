@@ -4,6 +4,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/authentication"
 	"github.com/opsway-io/backend/internal/changelog"
+	"github.com/opsway-io/backend/internal/investigation"
 	"github.com/opsway-io/backend/internal/rest/handlers"
 	mw "github.com/opsway-io/backend/internal/rest/middleware"
 	"github.com/opsway-io/backend/internal/team"
@@ -14,6 +15,7 @@ type Handlers struct {
 	AuthenticationService authentication.Service
 	TeamService           team.Service
 	ChangelogsService     changelog.Service
+	InvestigationService  investigation.Service
 }
 
 func Register(
@@ -21,10 +23,16 @@ func Register(
 	logger *logrus.Entry,
 	teamService team.Service,
 	changelogsService changelog.Service,
+	investigationService ...investigation.Service,
 ) {
+	var invSvc investigation.Service
+	if len(investigationService) > 0 {
+		invSvc = investigationService[0]
+	}
 	h := &Handlers{
-		TeamService:       teamService,
-		ChangelogsService: changelogsService,
+		TeamService:          teamService,
+		ChangelogsService:    changelogsService,
+		InvestigationService: invSvc,
 	}
 
 	TeamGuard := mw.TeamGuardFactory(logger, teamService)

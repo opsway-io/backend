@@ -38,7 +38,7 @@ func (s *serviceImpl) reserveManagedQuotaOrFallback(
 		return effectiveMode, nil
 	}
 
-	allowPaidOverage := team.AllowOverage && (team.PaymentPlan == entities.PaymentPlanTeam || team.PaymentPlan == entities.PaymentPlanEnterprise)
+	allowPaidOverage := team.AllowOverage && (team.PaymentPlan == entities.PaymentPlanPro || team.PaymentPlan == entities.PaymentPlanTeam || team.PaymentPlan == entities.PaymentPlanEnterprise)
 
 	tryBYOFallback := func() (entities.AgentExecutionMode, error) {
 		if agentCfg.CustomLLMAPIKey != nil && *agentCfg.CustomLLMAPIKey != "" && agentCfg.CustomLLMBaseURL != nil && *agentCfg.CustomLLMBaseURL != "" {

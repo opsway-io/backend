@@ -12,6 +12,7 @@ import (
 
 	"github.com/opsway-io/backend/internal/billing"
 	"github.com/opsway-io/backend/internal/entities"
+	"github.com/opsway-io/backend/internal/investigation"
 	"github.com/opsway-io/backend/internal/notification/email"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
@@ -189,9 +190,14 @@ type Guard struct {
 	usageSvc    Service
 	billingSvc  billing.Service
 	emailSender email.Sender
-	appDomain   string
-	httpClient  *http.Client
-	logger      *logrus.Entry
+	appDomain        string
+	httpClient       *http.Client
+	investigationSvc investigation.Service
+	logger           *logrus.Entry
+}
+
+func (g *Guard) SetInvestigationService(invSvc investigation.Service) {
+	g.investigationSvc = invSvc
 }
 
 func NewGuard(
@@ -395,6 +401,33 @@ func (g *Guard) EvaluateTeam(ctx context.Context, teamID uint) ([]ProductEnforce
 
 		if shouldNotify {
 			g.dispatchUnifiedNotification(ctx, &team, t.product, t.quota, nextState, graceEnd, t.topHint)
+			if g.investigationSvc != nil &&
+				t.product != entities.ProductManagedAgent &&
+				(nextState == entities.QuotaStateWarning || nextState == entities.QuotaStateGrace || nextState == entities.QuotaStateThrottled) {
+				targetSvc := "suite-wide"
+				if strings.HasPrefix(t.topHint, "Top service: ") {
+					rest := strings.TrimPrefix(t.topHint, "Top service: ")
+					if idx := strings.Index(rest, " "); idx > 0 {
+						targetSvc = strings.TrimSpace(rest[:idx])
+					}
+				}
+				_, _ = g.investigationSvc.TriggerFromEvent(ctx, investigation.AgentEventRequest{
+					TeamID:        teamID,
+					Product:       entities.ProductPlatform,
+					TriggerType:   "platform.quota_spike",
+					TriggerSource: "QUOTA_GUARD",
+					ServiceName:   targetSvc,
+					Title:         fmt.Sprintf("Quota %s: %s (%s at %.1f%%)", nextState, t.quota.Label, t.product, t.quota.Percent),
+					Summary:       fmt.Sprintf("Workspace %s quota (%s) reached %.1f%% (%.2f / %.2f %s, state=%s). %s", t.product, t.quota.Label, t.quota.Percent, t.quota.Used, t.quota.Limit, t.quota.Unit, nextState, t.topHint),
+					Metadata: map[string]interface{}{
+						"quota_product": t.product,
+						"quota_key":     t.quota.Key,
+						"percent":       t.quota.Percent,
+						"state":         nextState,
+						"top_hint":      t.topHint,
+					},
+				})
+			}
 		}
 
 		var graceHours *int

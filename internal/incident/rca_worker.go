@@ -66,12 +66,33 @@ func (w *rcaWorker) Start(ctx context.Context) error {
 		return fmt.Errorf("failed to subscribe to incident stream: %w", err)
 	}
 
+	occurrenceMessages, occErr := w.eventService.Subscribe(ctx, string(events.EventTypeIncidentOccurrence))
+	if occErr == nil && occurrenceMessages != nil {
+		go func() {
+			for msg := range occurrenceMessages {
+				w.processOccurrenceMessage(ctx, msg.Payload)
+				msg.Ack()
+			}
+		}()
+	}
+
 	for msg := range messages {
 		w.processMessage(ctx, msg.Payload)
 		msg.Ack()
 	}
 
 	return nil
+}
+
+func (w *rcaWorker) processOccurrenceMessage(ctx context.Context, payload []byte) {
+	var ev events.IncidentOccurrenceEvent
+	if err := json.Unmarshal(payload, &ev); err != nil {
+		return
+	}
+	if ev.Incident == nil || ev.Incident.Resolved || w.autoInvestigate == nil {
+		return
+	}
+	_ = w.autoInvestigate(ctx, ev.Incident.TeamID, ev.Incident.ID)
 }
 
 func (w *rcaWorker) processMessage(ctx context.Context, payload []byte) {
@@ -88,7 +109,7 @@ func (w *rcaWorker) processMessage(ctx context.Context, payload []byte) {
 
 	if w.autoInvestigate != nil {
 		if err := w.autoInvestigate(ctx, incident.TeamID, incident.ID); err == nil {
-			w.logger.Infof("Completed multi-step MCP agent investigation for incident %d", incident.ID)
+			w.logger.Infof("Evaluated autonomous agent trigger policy for incident %d", incident.ID)
 			return
 		} else {
 			w.logger.WithError(err).Warn("multi-step agent investigation returned error, falling back to basic RCA")

@@ -15,6 +15,7 @@ import (
 	"github.com/opsway-io/backend/internal/event"
 	"github.com/opsway-io/backend/internal/event/events"
 	"github.com/opsway-io/backend/internal/incident"
+	"github.com/opsway-io/backend/internal/investigation"
 	"github.com/opsway-io/backend/internal/monitor"
 	"github.com/opsway-io/backend/internal/notification/email"
 	"github.com/opsway-io/backend/internal/notification/email/templates"
@@ -31,20 +32,26 @@ type WorkerConfig struct {
 
 type Worker interface {
 	Start(ctx context.Context) error
+	SetInvestigationService(invSvc investigation.Service)
 }
 
 type worker struct {
-	config        WorkerConfig
-	eventService  event.Service
-	alertService  Service
-	teamService   team.Service
-	userService   user.Service
-	monitorSvc    monitor.Service
-	statusPageSvc statuspage.Service
-	emailSender   email.Sender
-	escalationSvc escalation.Service
-	incidentSvc   incident.Service
-	logger        *logrus.Entry
+	config           WorkerConfig
+	eventService     event.Service
+	alertService     Service
+	teamService      team.Service
+	userService      user.Service
+	monitorSvc       monitor.Service
+	statusPageSvc    statuspage.Service
+	emailSender      email.Sender
+	escalationSvc    escalation.Service
+	incidentSvc      incident.Service
+	investigationSvc investigation.Service
+	logger           *logrus.Entry
+}
+
+func (w *worker) SetInvestigationService(invSvc investigation.Service) {
+	w.investigationSvc = invSvc
 }
 
 func NewWorker(
@@ -187,6 +194,15 @@ func (w *worker) processEscalationJobs(ctx context.Context) {
 
 		if !inc.Acknowledged && !inc.Resolved {
 			w.logger.Infof("Executing EscalationJob %d for incident %d, tier %d", job.ID, job.IncidentID, job.TargetTier)
+
+			// Trigger optional autonomous agent escalation triage when enabled by team policy
+			if w.investigationSvc != nil {
+				_, _ = w.investigationSvc.TriggerInvestigation(ctx, investigation.TriggerRequest{
+					TeamID:        inc.TeamID,
+					IncidentID:    inc.ID,
+					TriggerSource: "ESCALATION",
+				})
+			}
 
 			// Evaluate all rules that match the incident to determine channels
 			rules, _ := w.alertService.GetAllByTeamID(ctx, job.TeamID)
@@ -441,6 +457,25 @@ func (w *worker) processMaintenanceMessage(ctx context.Context, payload []byte) 
 	}
 
 	w.notifyMaintenanceStatusPageSubscribers(ctx, maintenance, ev.Action)
+
+	if ev.Action == "completed" && w.investigationSvc != nil {
+		svcName := "suite-wide"
+		if len(maintenance.Monitors) > 0 && maintenance.Monitors[0].Name != "" {
+			svcName = strings.ToLower(strings.ReplaceAll(maintenance.Monitors[0].Name, " ", "-"))
+		}
+		summary := fmt.Sprintf("Scheduled maintenance window %q concluded. Verify post-maintenance probe timings and application error logs.", maintenance.Title)
+		if maintenance.Description != nil && *maintenance.Description != "" {
+			summary += " Details: " + *maintenance.Description
+		}
+		_, _ = w.investigationSvc.TriggerFromEvent(ctx, investigation.AgentEventRequest{
+			TeamID:      maintenance.TeamID,
+			Product:     entities.ProductMonitoring,
+			TriggerType: "monitoring.maintenance_completed",
+			ServiceName: svcName,
+			Title:       fmt.Sprintf("Post-Maintenance Verification: %s", maintenance.Title),
+			Summary:     summary,
+		})
+	}
 
 	for _, rule := range rules {
 		if !rule.Enabled {
@@ -742,6 +777,15 @@ func (w *worker) triggerRule(ctx context.Context, incident *entities.Incident, r
 			w.sendDatadogAlert(ctx, incident)
 		case "new_relic":
 			w.sendNewRelicAlert(ctx, incident)
+		case "autonomous_agent", "agent":
+			if w.investigationSvc != nil && incident != nil && !incident.Resolved && !strings.HasPrefix(incident.Title, "Maintenance ") {
+				_, _ = w.investigationSvc.TriggerInvestigation(ctx, investigation.TriggerRequest{
+					TeamID:        incident.TeamID,
+					IncidentID:    incident.ID,
+					TriggerSource: "ALERT_RULE",
+					Force:         true,
+				})
+			}
 		}
 	}
 }

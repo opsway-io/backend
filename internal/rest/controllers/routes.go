@@ -144,11 +144,13 @@ func Register(
 		"https://my.opsway.eu",
 		logger.WithField("module", "usage-guard"),
 	)
+	usageGuard.SetInvestigationService(investigationService)
 	usageGuard.Start(context.Background())
+	investigationService.StartScheduler(context.Background())
 
 	// Webhooks
 
-	webhooks.Register(
+	webhookHandlers := webhooks.Register(
 		root,
 		logger.WithField("module", "webhooks"),
 		billingService,
@@ -157,6 +159,7 @@ func Register(
 		emailSender,
 		usageGuard,
 	)
+	webhookHandlers.InvestigationService = investigationService
 
 	// Public Billing Catalog (shared by Dashboard & Marketing Website)
 	root.GET("/billing/catalog", func(c echo.Context) error {
@@ -197,7 +200,7 @@ func Register(
 
 	// Changelogs
 
-	changelogs.Register(monitoringAuthRoot, logger, teamService, changelogService)
+	changelogs.Register(monitoringAuthRoot, logger, teamService, changelogService, investigationService)
 
 	// Alerting
 	alertingController.Register(monitoringAuthRoot, logger, teamService, alertingService, eventService)
@@ -226,6 +229,7 @@ func Register(
 	// API Key Metrics
 	metrics.Register(root, logger, checkService, apiKeyService, db)
 
+	TeamGuard := middleware.TeamGuardFactory(logger, teamService)
 	suite.Register(
 		root,
 		teamsGroup,
@@ -238,5 +242,7 @@ func Register(
 		mcpGatewayCfg.LogSearchAgentKey,
 		mcpGatewayCfg.PantomathURL,
 		ProductGuard,
+		AuthGuard(),
+		TeamGuard(),
 	)
 }

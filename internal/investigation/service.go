@@ -70,8 +70,10 @@ type Service interface {
 	UpsertServiceCatalogItem(ctx context.Context, item *entities.ServiceCatalogItem) (*entities.ServiceCatalogItem, error)
 	DeleteServiceCatalogItem(ctx context.Context, teamID uint, itemID uint) error
 
-	// Agent Configuration & Trigger Rules
+	// Agent Configuration, Scheduler & Trigger Rules
 	SetEventService(eventService event.Service)
+	StartScheduler(ctx context.Context)
+	EvaluateScheduledTriggers(ctx context.Context, now time.Time) int
 	GetAgentConfig(ctx context.Context, teamID uint) (*entities.AgentConfig, error)
 	UpdateAgentConfig(ctx context.Context, teamID uint, cfg *entities.AgentConfig) (*entities.AgentConfig, error)
 	SendTestActionNotification(ctx context.Context, teamID uint, channels []string) ([]string, error)
@@ -471,6 +473,73 @@ func (s *serviceImpl) GetInvestigationsByIncident(ctx context.Context, teamID ui
 	return list, err
 }
 
+func classifyIncidentTrigger(inc *entities.Incident, triggerSource string) (entities.ProductSlug, string) {
+	if triggerSource == "ESCALATION" {
+		return entities.ProductMonitoring, "monitoring.incident_escalated"
+	}
+	if triggerSource == "ALERT_RULE" {
+		return entities.ProductMonitoring, "monitoring.alert_rule"
+	}
+	lowerTitle := strings.ToLower(strings.TrimSpace(inc.Title))
+	if inc.HeartbeatID != nil || strings.Contains(lowerTitle, "heartbeat") {
+		return entities.ProductMonitoring, "monitoring.heartbeat_missed"
+	}
+	if strings.Contains(lowerTitle, "cert expiry") ||
+		strings.Contains(lowerTitle, "certificate") ||
+		strings.Contains(lowerTitle, "deprecated tls") ||
+		strings.Contains(lowerTitle, "ssl/tls") {
+		return entities.ProductMonitoring, "monitoring.ssl_expiry"
+	}
+	if strings.Contains(lowerTitle, "anomaly") {
+		return entities.ProductMonitoring, "monitoring.latency_anomaly"
+	}
+	if strings.Contains(lowerTitle, "target down") {
+		return entities.ProductMonitoring, "monitoring.target_down"
+	}
+	if strings.HasPrefix(lowerTitle, "prometheus:") ||
+		strings.HasPrefix(lowerTitle, "aws cloudwatch:") ||
+		strings.HasPrefix(lowerTitle, "datadog alert:") ||
+		strings.HasPrefix(lowerTitle, "new relic alert:") ||
+		(inc.MonitorID == nil && inc.HeartbeatID == nil && strings.HasPrefix(lowerTitle, "[")) {
+		return entities.ProductWebhook, "webhook.alertmanager"
+	}
+	return entities.ProductMonitoring, "monitoring.assertion_failed"
+}
+
+func inferWebhookServiceName(inc *entities.Incident) string {
+	if inc == nil {
+		return ""
+	}
+	if inc.Description != nil && *inc.Description != "" {
+		desc := *inc.Description
+		for _, key := range []string{"service: \"", "app: \"", "deployment: \"", "job: \"", "pod: \""} {
+			if idx := strings.Index(strings.ToLower(desc), key); idx != -1 {
+				rest := desc[idx+len(key):]
+				if end := strings.Index(rest, "\""); end > 0 && end < 80 {
+					return strings.TrimSpace(rest[:end])
+				}
+			}
+		}
+	}
+	title := strings.TrimSpace(inc.Title)
+	for _, prefix := range []string{"Prometheus: ", "AWS CloudWatch: ", "Datadog Alert: ", "New Relic Alert: "} {
+		if strings.HasPrefix(title, prefix) {
+			title = strings.TrimSpace(strings.TrimPrefix(title, prefix))
+			break
+		}
+	}
+	if strings.HasPrefix(title, "[") {
+		if idx := strings.Index(title, "]"); idx != -1 {
+			title = strings.TrimSpace(title[idx+1:])
+		}
+	}
+	slug := sanitizeIdentifier(title)
+	if slug != "" && len(slug) <= 48 {
+		return strings.ReplaceAll(slug, "_", "-")
+	}
+	return ""
+}
+
 func (s *serviceImpl) TriggerInvestigation(ctx context.Context, req TriggerRequest) (*entities.IncidentInvestigation, error) {
 	inc, err := s.incidentService.GetByID(ctx, req.IncidentID)
 	if err != nil || inc == nil || inc.TeamID != req.TeamID {
@@ -482,69 +551,17 @@ func (s *serviceImpl) TriggerInvestigation(ctx context.Context, req TriggerReque
 		return nil, err
 	}
 
-	// Gatekeeper check for automatic triggers
-	if req.TriggerSource == "AUTOMATIC" && !req.Force {
-		if !agentCfg.Enabled {
-			return nil, nil
-		}
-		lowerTitle := strings.ToLower(inc.Title)
-		if strings.Contains(lowerTitle, "cert expiry") || strings.Contains(lowerTitle, "deprecated tls") {
-			return nil, nil
-		}
-		if strings.Contains(lowerTitle, "anomaly") && !agentCfg.AutoTriggerOnAnomaly {
-			return nil, nil
-		}
-		if !strings.Contains(lowerTitle, "anomaly") && !agentCfg.AutoTriggerOnConsensus {
-			return nil, nil
-		}
-		if inc.Occurrences < agentCfg.MinOccurrences {
-			return nil, nil
-		}
+	sourceProduct, triggerType := classifyIncidentTrigger(inc, req.TriggerSource)
+	isAuto := (req.TriggerSource == "AUTOMATIC" || req.TriggerSource == "ESCALATION") && !req.Force
 
-		// Prevent simultaneous duplicate automatic investigations for the same incident or monitor.
-		var inFlightCount int64
-		inFlightQ := s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
-			Where("team_id = ? AND status IN ?", req.TeamID, []entities.InvestigationStatus{
-				entities.InvestigationStatusQueued,
-				entities.InvestigationStatusRunning,
-			})
-		if inc.MonitorID != nil {
-			inFlightQ = inFlightQ.Where("incident_id = ? OR monitor_id = ?", req.IncidentID, *inc.MonitorID)
-		} else {
-			inFlightQ = inFlightQ.Where("incident_id = ?", req.IncidentID)
-		}
-		inFlightQ.Count(&inFlightCount)
-		if inFlightCount > 0 {
-			return nil, nil
-		}
-
-		if agentCfg.CooldownMinutes > 0 {
-			cutoff := time.Now().Add(-time.Duration(agentCfg.CooldownMinutes) * time.Minute)
-			var recentCount int64
-			cooldownQ := s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
-				Where("team_id = ? AND created_at > ?", req.TeamID, cutoff)
-			if inc.MonitorID != nil {
-				cooldownQ = cooldownQ.Where("incident_id = ? OR monitor_id = ?", req.IncidentID, *inc.MonitorID)
-			} else {
-				cooldownQ = cooldownQ.Where("incident_id = ?", req.IncidentID)
-			}
-			cooldownQ.Count(&recentCount)
-			if recentCount > 0 {
-				return nil, nil
-			}
-		}
-	}
-
-	// Resolve monitor & linked log-search service name
+	// Resolve monitor, heartbeat, and linked service catalog name up-front so service filters work accurately.
 	serviceName := ""
 	var monitorEntity *entities.Monitor
 	if inc.MonitorID != nil && s.monitorService != nil {
 		monitorEntity, _ = s.monitorService.GetMonitorAndSettingsByTeamIDAndID(ctx, req.TeamID, *inc.MonitorID)
 		if monitorEntity != nil {
-			if monitorEntity.Settings.InvestigationPolicy == "OFF" && req.TriggerSource == "AUTOMATIC" {
-				return nil, nil
-			}
-			if monitorEntity.Settings.InvestigationPolicy == "MANUAL" && req.TriggerSource == "AUTOMATIC" {
+			pol := strings.ToUpper(strings.TrimSpace(monitorEntity.Settings.InvestigationPolicy))
+			if (pol == "OFF" || pol == "DISABLED" || pol == "MANUAL") && isAuto {
 				return nil, nil
 			}
 			if len(monitorEntity.Settings.LogSearchServices) > 0 && monitorEntity.Settings.LogSearchServices[0] != "" {
@@ -555,21 +572,150 @@ func (s *serviceImpl) TriggerInvestigation(ctx context.Context, req TriggerReque
 		}
 	}
 
-	// Check ServiceCatalogItem mapping if monitor is linked
-	var catalogItems []entities.ServiceCatalogItem
-	_ = s.db.WithContext(ctx).Where("team_id = ?", req.TeamID).Find(&catalogItems).Error
-	for _, item := range catalogItems {
-		if inc.MonitorID != nil {
-			for _, mID := range item.MonitorIDs {
-				if mID == *inc.MonitorID && len(item.LogSearchServices) > 0 {
+	var heartbeatEntity *entities.Heartbeat
+	if inc.HeartbeatID != nil && s.db != nil {
+		var hb entities.Heartbeat
+		if err := s.db.WithContext(ctx).Where("id = ? AND team_id = ?", *inc.HeartbeatID, req.TeamID).First(&hb).Error; err == nil {
+			heartbeatEntity = &hb
+			if serviceName == "" && hb.Name != "" {
+				serviceName = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(hb.Name), " ", "-"))
+			}
+		}
+	}
+
+	// Check ServiceCatalogItem mapping if monitor or service slug matches
+	if s.db != nil {
+		var catalogItems []entities.ServiceCatalogItem
+		_ = s.db.WithContext(ctx).Where("team_id = ?", req.TeamID).Find(&catalogItems).Error
+		for _, item := range catalogItems {
+			if inc.MonitorID != nil {
+				for _, mID := range item.MonitorIDs {
+					if mID == *inc.MonitorID && len(item.LogSearchServices) > 0 {
+						serviceName = item.LogSearchServices[0]
+						break
+					}
+				}
+			} else if heartbeatEntity != nil && len(item.LogSearchServices) > 0 {
+				hbSlug := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(heartbeatEntity.Name), " ", "-"))
+				if strings.EqualFold(item.Slug, hbSlug) || strings.Contains(hbSlug, strings.ToLower(item.Slug)) {
 					serviceName = item.LogSearchServices[0]
 					break
 				}
 			}
 		}
 	}
+
+	if serviceName == "" && inc.MonitorID == nil && inc.HeartbeatID == nil {
+		serviceName = inferWebhookServiceName(inc)
+	}
 	if serviceName == "" {
 		serviceName = fmt.Sprintf("incident-%d", inc.ID)
+	}
+
+	// Resolve matching AgentTriggerRule (if configured for this team & triggerType)
+	var matchedRule *entities.AgentTriggerRule
+	var matchedRuleID *uint
+	if s.db != nil {
+		var candidateRules []entities.AgentTriggerRule
+		lookupTypes := []string{triggerType}
+		if triggerType == "monitoring.assertion_failed" {
+			lookupTypes = []string{"monitoring.assertion_failed", "monitoring.target_down"}
+		}
+		_ = s.db.WithContext(ctx).
+			Where("team_id = ? AND trigger_type IN ?", req.TeamID, lookupTypes).
+			Order("id asc").
+			Find(&candidateRules).Error
+		// Prefer exact triggerType match first
+		for _, wantType := range lookupTypes {
+			typedCandidates := make([]entities.AgentTriggerRule, 0)
+			for _, r := range candidateRules {
+				if r.TriggerType == wantType {
+					typedCandidates = append(typedCandidates, r)
+				}
+			}
+			if len(typedCandidates) == 0 {
+				continue
+			}
+			for i := range typedCandidates {
+				if typedCandidates[i].Enabled && MatchesServiceFilter(typedCandidates[i].ServiceFilter, serviceName) {
+					rCopy := typedCandidates[i]
+					matchedRule = &rCopy
+					idCopy := rCopy.ID
+					matchedRuleID = &idCopy
+					break
+				}
+			}
+			if isAuto && matchedRule == nil {
+				// Team explicitly configured rule(s) for this trigger type, and none are enabled/matching.
+				return nil, nil
+			}
+			break
+		}
+	}
+
+	// Gatekeeper check for automatic & escalation triggers
+	if isAuto {
+		if !agentCfg.Enabled {
+			return nil, nil
+		}
+		if s.isUnderActiveMaintenance(ctx, req.TeamID, inc.MonitorID) {
+			return nil, nil
+		}
+		// Opt-in trigger types require an explicitly enabled AgentTriggerRule
+		if (triggerType == "monitoring.ssl_expiry" || triggerType == "monitoring.incident_escalated") && matchedRule == nil {
+			return nil, nil
+		}
+		if triggerType == "monitoring.latency_anomaly" && !agentCfg.AutoTriggerOnAnomaly && matchedRule == nil {
+			return nil, nil
+		}
+		if (triggerType == "monitoring.target_down" || triggerType == "monitoring.assertion_failed") && !agentCfg.AutoTriggerOnConsensus {
+			return nil, nil
+		}
+		if triggerType == "monitoring.heartbeat_missed" && !agentCfg.AutoTriggerOnConsensus && matchedRule == nil {
+			return nil, nil
+		}
+		if req.TriggerSource == "AUTOMATIC" && inc.Occurrences < agentCfg.MinOccurrences {
+			return nil, nil
+		}
+
+		// Prevent simultaneous duplicate automatic investigations for the same incident, monitor, or standalone event
+		if s.db != nil {
+			var inFlightCount int64
+			inFlightQ := s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
+				Where("team_id = ? AND status IN ?", req.TeamID, []entities.InvestigationStatus{
+					entities.InvestigationStatusQueued,
+					entities.InvestigationStatusRunning,
+				})
+			if inc.MonitorID != nil {
+				inFlightQ = inFlightQ.Where("incident_id = ? OR monitor_id = ?", req.IncidentID, *inc.MonitorID)
+			} else {
+				inFlightQ = inFlightQ.Where("incident_id = ? OR service_name = ?", req.IncidentID, serviceName)
+			}
+			inFlightQ.Count(&inFlightCount)
+			if inFlightCount > 0 {
+				return nil, nil
+			}
+
+			cooldownMins := agentCfg.CooldownMinutes
+			if matchedRule != nil && matchedRule.CooldownMinutes >= 0 {
+				cooldownMins = matchedRule.CooldownMinutes
+			}
+			if cooldownMins > 0 {
+				cutoff := time.Now().Add(-time.Duration(cooldownMins) * time.Minute)
+				var recentCount int64
+				cooldownQ := s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
+					Where("team_id = ? AND created_at > ?", req.TeamID, cutoff)
+				if inc.MonitorID != nil {
+					cooldownQ = cooldownQ.Where("incident_id = ? OR monitor_id = ?", req.IncidentID, *inc.MonitorID)
+				} else {
+					cooldownQ = cooldownQ.Where("incident_id = ?", req.IncidentID)
+				}
+				cooldownQ.Count(&recentCount)
+				if recentCount > 0 {
+					return nil, nil
+				}
+			}
+		}
 	}
 
 	// Reserve managed quota atomically (or gracefully fall back to BYO-LLM / BYOA).
@@ -577,9 +723,27 @@ func (s *serviceImpl) TriggerInvestigation(ctx context.Context, req TriggerReque
 	if quotaErr != nil {
 		return nil, quotaErr
 	}
-	if req.UserPrompt != nil && len(*req.UserPrompt) > 4000 {
-		trimmed := (*req.UserPrompt)[:4000]
-		req.UserPrompt = &trimmed
+
+	effectiveCfg := *agentCfg
+	effectiveCfg.ExecutionMode = effectiveMode
+	if matchedRule != nil && matchedRule.RemediationLevelOverride != "" {
+		effectiveCfg.RemediationLevel = matchedRule.RemediationLevelOverride
+	}
+
+	var promptParts []string
+	if req.UserPrompt != nil && strings.TrimSpace(*req.UserPrompt) != "" {
+		promptParts = append(promptParts, strings.TrimSpace(*req.UserPrompt))
+	}
+	if matchedRule != nil && strings.TrimSpace(matchedRule.CustomPrompt) != "" {
+		promptParts = append(promptParts, "Rule Instructions: "+strings.TrimSpace(matchedRule.CustomPrompt))
+	}
+	var finalPrompt *string
+	if len(promptParts) > 0 {
+		combined := strings.Join(promptParts, "\n\n")
+		if len(combined) > 4000 {
+			combined = combined[:4000]
+		}
+		finalPrompt = &combined
 	}
 
 	startedAt := time.Now().UTC()
@@ -589,28 +753,19 @@ func (s *serviceImpl) TriggerInvestigation(ctx context.Context, req TriggerReque
 	}
 
 	incIDCopy := req.IncidentID
-	triggerType := "monitoring.assertion_failed"
-	lowerIncTitle := strings.ToLower(inc.Title)
-	if strings.Contains(lowerIncTitle, "anomaly") {
-		triggerType = "monitoring.latency_anomaly"
-	} else if strings.Contains(lowerIncTitle, "target down") {
-		triggerType = "monitoring.target_down"
-	} else if strings.Contains(lowerIncTitle, "heartbeat") {
-		triggerType = "monitoring.heartbeat_missed"
-	}
-
 	inv := &entities.IncidentInvestigation{
 		UUID:          "inv_" + strings.ReplaceAll(uuid.New().String(), "-", "")[:16],
 		TeamID:        req.TeamID,
 		IncidentID:    &incIDCopy,
 		MonitorID:     inc.MonitorID,
-		SourceProduct: string(entities.ProductMonitoring),
+		SourceProduct: string(sourceProduct),
 		TriggerType:   triggerType,
+		TriggerRuleID: matchedRuleID,
 		ServiceName:   serviceName,
 		TriggerSource: req.TriggerSource,
 		ExecutionMode: effectiveMode,
 		Status:        initialStatus,
-		UserPrompt:    req.UserPrompt,
+		UserPrompt:    finalPrompt,
 		StartedAt:     startedAt,
 	}
 
@@ -618,12 +773,18 @@ func (s *serviceImpl) TriggerInvestigation(ctx context.Context, req TriggerReque
 		return nil, err
 	}
 
+	if matchedRule != nil && s.db != nil {
+		_ = s.db.WithContext(ctx).Model(&entities.AgentTriggerRule{}).
+			Where("id = ?", matchedRule.ID).
+			Update("last_triggered_at", startedAt).Error
+	}
+
 	run := func(runCtx context.Context) {
-		if agentCfg.ExecutionMode == entities.AgentModeByoaWebhook && agentCfg.ByoaWebhookURL != nil && *agentCfg.ByoaWebhookURL != "" {
-			s.executeByoaWebhookFlow(runCtx, inv, inc, monitorEntity, agentCfg)
+		if effectiveCfg.ExecutionMode == entities.AgentModeByoaWebhook && effectiveCfg.ByoaWebhookURL != nil && *effectiveCfg.ByoaWebhookURL != "" {
+			s.executeByoaWebhookFlow(runCtx, inv, inc, monitorEntity, &effectiveCfg)
 			return
 		}
-		s.executeManagedAgentFlow(runCtx, inv, inc, monitorEntity, agentCfg)
+		s.executeManagedAgentFlow(runCtx, inv, inc, monitorEntity, &effectiveCfg)
 	}
 
 	if req.Sync {
@@ -1153,6 +1314,18 @@ func (s *serviceImpl) buildIncidentPrompt(inv *entities.IncidentInvestigation, i
 		if inc.MonitorID != nil {
 			sb.WriteString(fmt.Sprintf("Monitor ID: %d\n", *inc.MonitorID))
 		}
+		if inc.HeartbeatID != nil {
+			sb.WriteString(fmt.Sprintf("Heartbeat ID: %d\n", *inc.HeartbeatID))
+			if s.db != nil {
+				var hb entities.Heartbeat
+				if err := s.db.Where("id = ? AND team_id = ?", *inc.HeartbeatID, inv.TeamID).First(&hb).Error; err == nil {
+					sb.WriteString(fmt.Sprintf("Heartbeat Name: %s (Interval: %v, Grace: %v)\n", hb.Name, hb.Interval, hb.Grace))
+					if hb.LastPing != nil {
+						sb.WriteString(fmt.Sprintf("Heartbeat Last Ping: %s\n", hb.LastPing.UTC().Format(time.RFC3339)))
+					}
+				}
+			}
+		}
 	}
 	if mon != nil && mon.Name != "" {
 		sb.WriteString(fmt.Sprintf("Monitor Name: %s\n", mon.Name))
@@ -1578,7 +1751,11 @@ func (s *serviceImpl) HandleByoaCallback(
 	payload ByoaCallbackPayload,
 ) (*entities.IncidentInvestigation, error) {
 	var inv entities.IncidentInvestigation
-	if err := s.db.WithContext(ctx).Where("team_id = ? AND incident_id = ? AND uuid = ?", teamID, incidentID, invUUID).First(&inv).Error; err != nil {
+	q := s.db.WithContext(ctx).Where("team_id = ? AND uuid = ?", teamID, invUUID)
+	if incidentID > 0 {
+		q = q.Where("incident_id = ?", incidentID)
+	}
+	if err := q.First(&inv).Error; err != nil {
 		return nil, ErrNotFound
 	}
 
@@ -1611,14 +1788,13 @@ func (s *serviceImpl) HandleByoaCallback(
 		_ = s.db.WithContext(ctx).Create(&step).Error
 	}
 
-	incIDCopy := incidentID
 	createdActions := make([]entities.RemediationAction, 0, len(payload.RemediationActions))
 	hasPendingAction := false
 	for _, action := range payload.RemediationActions {
 		action.ID = 0
 		action.InvestigationID = inv.ID
 		action.TeamID = teamID
-		action.IncidentID = &incIDCopy
+		action.IncidentID = inv.IncidentID
 		if err := s.db.WithContext(ctx).Create(&action).Error; err == nil {
 			createdActions = append(createdActions, action)
 			if action.Status == "PENDING_APPROVAL" {

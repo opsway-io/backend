@@ -322,9 +322,17 @@ func (g *gatewayImpl) CallTool(ctx context.Context, teamID uint, toolName string
 		if inc.MonitorID != nil {
 			mon, _ = g.monitorService.GetMonitorAndSettingsByTeamIDAndID(ctx, teamID, *inc.MonitorID)
 		}
+		var hb *entities.Heartbeat
+		if inc.HeartbeatID != nil && g.db != nil {
+			var hbEntity entities.Heartbeat
+			if err := g.db.WithContext(ctx).Where("id = ? AND team_id = ?", *inc.HeartbeatID, teamID).First(&hbEntity).Error; err == nil {
+				hb = &hbEntity
+			}
+		}
 		return textResult(map[string]interface{}{
-			"incident": inc,
-			"monitor":  mon,
+			"incident":  inc,
+			"monitor":   mon,
+			"heartbeat": hb,
 		}, false), nil
 
 	case "monitoring.get_monitor_check_timings", "monitoring.get_probe_history":

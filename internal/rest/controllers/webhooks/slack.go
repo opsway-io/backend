@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
+	"github.com/opsway-io/backend/internal/investigation"
 )
 
 type SlackAction struct {
@@ -86,6 +87,55 @@ func (h *Handlers) PostSlackInteractive(c echo.Context) error {
 	}
 
 	if isInvestigate {
+		var triggeredUUID string
+		if h.InvestigationService != nil {
+			userHint := "Triggered interactively from Slack alert."
+			if payload.User.Name != "" {
+				userHint = fmt.Sprintf("Triggered interactively from Slack by %s.", payload.User.Name)
+			} else if payload.User.Username != "" {
+				userHint = fmt.Sprintf("Triggered interactively from Slack by @%s.", payload.User.Username)
+			}
+			inv, trigErr := h.InvestigationService.TriggerInvestigation(c.Request().Context(), investigation.TriggerRequest{
+				TeamID:        incident.TeamID,
+				IncidentID:    incident.ID,
+				TriggerSource: "MANUAL_SLACK",
+				UserPrompt:    &userHint,
+				Force:         true,
+			})
+			if trigErr != nil {
+				c.Logger().Errorf("failed to trigger investigation from slack for incident %d: %v", incidentID, trigErr)
+				return c.String(http.StatusOK, fmt.Sprintf("Unable to start AI Agent investigation: %v", trigErr))
+			}
+			if inv != nil {
+				triggeredUUID = inv.UUID
+			}
+		}
+
+		if payload.ResponseURL != "" {
+			go func() {
+				note := fmt.Sprintf("🤖 *Autonomous SRE Agent investigating Incident #%d* (`%s`). View live progress at https://my.opsway.eu/agents", incident.ID, triggeredUUID)
+				blocks := payload.Message.Blocks
+				blocks = append(blocks, map[string]interface{}{
+					"type": "context",
+					"elements": []map[string]interface{}{
+						{"type": "mrkdwn", "text": note},
+					},
+				})
+				resPayload := map[string]interface{}{
+					"replace_original": true,
+					"blocks":           blocks,
+				}
+				body, _ := json.Marshal(resPayload)
+				req, err := http.NewRequest(http.MethodPost, payload.ResponseURL, bytes.NewReader(body))
+				if err == nil {
+					req.Header.Set("Content-Type", "application/json")
+					if resp, err := http.DefaultClient.Do(req); err == nil {
+						defer resp.Body.Close()
+					}
+				}
+			}()
+		}
+
 		return c.String(http.StatusOK, "AI Agent investigation triggered via Opsway MCP Gateway")
 	} else if isAck {
 		incident.Acknowledged = true

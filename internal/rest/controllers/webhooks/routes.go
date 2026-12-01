@@ -5,6 +5,7 @@ import (
 	"github.com/opsway-io/backend/internal/authentication"
 	"github.com/opsway-io/backend/internal/billing"
 	"github.com/opsway-io/backend/internal/incident"
+	"github.com/opsway-io/backend/internal/investigation"
 	"github.com/opsway-io/backend/internal/notification/email"
 	"github.com/opsway-io/backend/internal/rest/handlers"
 	"github.com/opsway-io/backend/internal/rest/middleware"
@@ -18,6 +19,7 @@ type Handlers struct {
 	BillingService        billing.Service
 	TeamService           team.Service
 	IncidentService       incident.Service
+	InvestigationService  investigation.Service
 	EmailSender           email.Sender
 	UsageGuard            *usage.Guard
 }
@@ -30,7 +32,7 @@ func Register(
 	incidentService incident.Service,
 	emailSender email.Sender,
 	usageGuard ...*usage.Guard,
-) {
+) *Handlers {
 	var guard *usage.Guard
 	if len(usageGuard) > 0 {
 		guard = usageGuard[0]
@@ -63,4 +65,13 @@ func Register(
 	root.POST("/prometheus/:teamId", h.PostPrometheusWebhook)
 	root.POST("/cloudwatch/:teamId", h.PostCloudWatchWebhook)
 	root.POST("/inbound/:teamId", h.PostGenericInboundWebhook)
+
+	// Autonomous Agent & DevOps Webhooks
+	root.POST("/github/:teamId", h.PostGitHubWebhook)
+	root.POST("/sentry/:teamId", h.PostSentryWebhook)
+	root.POST("/gitops/:teamId", h.PostGitOpsWebhook)
+	root.POST("/flux/:teamId", h.PostGitOpsWebhook)
+	root.POST("/grafana/:teamId", h.PostGitOpsWebhook)
+
+	return h
 }

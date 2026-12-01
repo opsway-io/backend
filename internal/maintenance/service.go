@@ -84,11 +84,21 @@ func (s *ServiceImpl) Create(ctx context.Context, maintenance *entities.Maintena
 }
 
 func (s *ServiceImpl) Update(ctx context.Context, maintenance *entities.Maintenance) error {
+	wasConcluded := false
+	if maintenance != nil && maintenance.ID != 0 && maintenance.Settings.ConcludedNotified {
+		if prev, err := s.repository.GetByID(ctx, maintenance.ID); err == nil && prev != nil && !prev.Settings.ConcludedNotified {
+			wasConcluded = true
+		}
+	}
 	err := s.repository.Update(ctx, maintenance)
-	if err == nil {
+	if err == nil && s.eventService != nil {
+		action := "updated"
+		if wasConcluded {
+			action = "completed"
+		}
 		_ = s.eventService.Publish(events.MaintenanceEvent{
 			Maintenance: maintenance,
-			Action:      "updated",
+			Action:      action,
 		})
 	}
 	return err

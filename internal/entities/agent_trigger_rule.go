@@ -15,10 +15,13 @@ type AgentTriggerRule struct {
 	ServiceFilter            string                   `json:"serviceFilter,omitempty"` // Optional service name / glob (empty = all services)
 	Threshold                float64                  `gorm:"not null;default:0" json:"threshold"`
 	WindowSeconds            int                      `gorm:"not null;default:300" json:"windowSeconds"`
-	Pattern                  string                   `json:"pattern,omitempty"` // Optional regex/keyword for logs.pattern_match
+	Pattern                  string                   `json:"pattern,omitempty"`      // Optional regex/keyword/query for logs.*
+	ScheduleCron             string                   `json:"scheduleCron,omitempty"` // Optional 5-field cron expression for schedule.*
+	CustomPrompt             string                   `gorm:"type:text" json:"customPrompt,omitempty"`
 	CooldownMinutes          int                      `gorm:"not null;default:15" json:"cooldownMinutes"`
 	CreateIncident           bool                     `gorm:"not null;default:false" json:"createIncident"`
 	RemediationLevelOverride RemediationAutonomyLevel `json:"remediationLevelOverride,omitempty"`
+	LastTriggeredAt          *time.Time               `json:"lastTriggeredAt,omitempty"`
 	CreatedAt                time.Time                `gorm:"index" json:"createdAt"`
 	UpdatedAt                time.Time                `gorm:"index" json:"updatedAt"`
 }

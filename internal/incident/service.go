@@ -81,17 +81,29 @@ func (s *ServiceImpl) Create(ctx context.Context, incidents *[]entities.Incident
 
 func (s *ServiceImpl) Update(ctx context.Context, incident *entities.Incident) error {
 	wasUnresolved := false
-	if incident != nil && incident.ID != 0 && incident.Resolved {
-		if prev, err := s.repository.GetByID(ctx, incident.ID); err == nil && prev != nil && !prev.Resolved {
-			wasUnresolved = true
+	occurrenceIncreased := false
+	if incident != nil && incident.ID != 0 {
+		if prev, err := s.repository.GetByID(ctx, incident.ID); err == nil && prev != nil {
+			if incident.Resolved && !prev.Resolved {
+				wasUnresolved = true
+			}
+			if !incident.Resolved && incident.Occurrences > prev.Occurrences {
+				occurrenceIncreased = true
+			}
 		}
 	}
 
 	err := s.repository.Update(ctx, incident)
-	if err == nil && wasUnresolved && s.eventService != nil {
-		_ = s.eventService.Publish(events.IncidentResolvedEvent{
-			Incident: incident,
-		})
+	if err == nil && s.eventService != nil {
+		if wasUnresolved {
+			_ = s.eventService.Publish(events.IncidentResolvedEvent{
+				Incident: incident,
+			})
+		} else if occurrenceIncreased {
+			_ = s.eventService.Publish(events.IncidentOccurrenceEvent{
+				Incident: incident,
+			})
+		}
 	}
 	return err
 }

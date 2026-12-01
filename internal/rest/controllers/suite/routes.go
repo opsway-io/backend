@@ -34,6 +34,7 @@ func Register(
 	internalAgentKey string,
 	pantomathURL string,
 	productGuard func(entities.ProductSlug) func(echo.HandlerFunc) echo.HandlerFunc,
+	sessionMiddlewares ...echo.MiddlewareFunc,
 ) {
 	if internalAgentKey == "" {
 		internalAgentKey = "valid_agent_key"
@@ -104,7 +105,20 @@ func Register(
 	teamGroup.POST("/agent-triggers", AuthHandler(h.PostAgentTrigger), agentMW...)
 	teamGroup.PUT("/agent-triggers/:ruleId", AuthHandler(h.PutAgentTrigger), agentMW...)
 	teamGroup.DELETE("/agent-triggers/:ruleId", AuthHandler(h.DeleteAgentTrigger), agentMW...)
-	teamGroup.POST("/agent-events", AuthHandler(h.PostTeamAgentEvent), agentMW...)
+
+	// Allow both scoped Team API Keys ("Bearer opsway_...") and authenticated user sessions on /agent-events
+	if len(sessionMiddlewares) > 0 {
+		wrappedSession := AuthHandler(h.PostTeamAgentEvent)
+		for i := len(agentMW) - 1; i >= 0; i-- {
+			wrappedSession = agentMW[i](wrappedSession)
+		}
+		for i := len(sessionMiddlewares) - 1; i >= 0; i-- {
+			wrappedSession = sessionMiddlewares[i](wrappedSession)
+		}
+		root.POST("/teams/:teamId/agent-events", h.PostTeamAgentEventWithApiKeyOrSession(wrappedSession))
+	} else {
+		teamGroup.POST("/agent-events", AuthHandler(h.PostTeamAgentEvent), agentMW...)
+	}
 
 	// Internal Product Hooks (Log-Search Evaluator, Pantomath Deploy Webhooks & Quota Enforcement)
 	root.GET("/internal/agent-triggers", h.GetInternalAgentTriggers)

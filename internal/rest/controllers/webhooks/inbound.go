@@ -1,15 +1,39 @@
 package webhooks
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/entities"
 )
+
+func (h *Handlers) resolveMatchingOpenIncidents(ctx context.Context, teamID uint, title string) bool {
+	resolvedFlag := false
+	offset := 0
+	limit := 100
+	openList, err := h.IncidentService.GetByTeamIDAndStatusPaginated(ctx, teamID, &resolvedFlag, &offset, &limit)
+	if err != nil || openList == nil {
+		return false
+	}
+	matched := false
+	now := time.Now()
+	for i := range *openList {
+		inc := (*openList)[i]
+		if !inc.Resolved && strings.EqualFold(strings.TrimSpace(inc.Title), strings.TrimSpace(title)) {
+			inc.Resolved = true
+			inc.ResolvedAt = &now
+			_ = h.IncidentService.Update(ctx, &inc)
+			matched = true
+		}
+	}
+	return matched
+}
 
 type PrometheusAlert struct {
 	Status      string            `json:"status"` // firing or resolved
@@ -69,11 +93,19 @@ func (h *Handlers) PostPrometheusWebhook(c echo.Context) error {
 		desc := formatPrometheusIncidentDescription(alert, payload.Status)
 		isResolved := strings.ToLower(alert.Status) == "resolved" || strings.ToLower(payload.Status) == "resolved"
 
+		incTitle := "Prometheus: " + alertName
+		if isResolved {
+			if h.resolveMatchingOpenIncidents(c.Request().Context(), uint(teamID), incTitle) {
+				continue
+			}
+			continue
+		}
+
 		inc := entities.Incident{
 			TeamID:      uint(teamID),
-			Title:       "Prometheus: " + alertName,
+			Title:       incTitle,
 			Description: &desc,
-			Resolved:    isResolved,
+			Resolved:    false,
 		}
 
 		if err := h.IncidentService.Create(c.Request().Context(), &[]entities.Incident{inc}); err != nil {
@@ -106,11 +138,17 @@ func (h *Handlers) PostCloudWatchWebhook(c echo.Context) error {
 	isResolved := payload.NewStateValue == "OK"
 	desc := formatCloudWatchIncidentDescription(payload)
 
+	incTitle := "AWS CloudWatch: " + payload.AlarmName
+	if isResolved {
+		_ = h.resolveMatchingOpenIncidents(c.Request().Context(), uint(teamID), incTitle)
+		return c.String(http.StatusOK, "ok")
+	}
+
 	inc := entities.Incident{
 		TeamID:      uint(teamID),
-		Title:       "AWS CloudWatch: " + payload.AlarmName,
+		Title:       incTitle,
 		Description: &desc,
-		Resolved:    isResolved,
+		Resolved:    false,
 	}
 
 	if err := h.IncidentService.Create(c.Request().Context(), &[]entities.Incident{inc}); err != nil {
@@ -153,11 +191,17 @@ func (h *Handlers) PostGenericInboundWebhook(c echo.Context) error {
 	isResolved := st == "up" || st == "ok" || st == "resolved"
 	desc := formatGenericInboundIncidentDescription(payload)
 
+	incTitle := fmt.Sprintf("[%s] %s", source, payload.Title)
+	if isResolved {
+		_ = h.resolveMatchingOpenIncidents(c.Request().Context(), uint(teamID), incTitle)
+		return c.String(http.StatusOK, "ok")
+	}
+
 	inc := entities.Incident{
 		TeamID:      uint(teamID),
-		Title:       fmt.Sprintf("[%s] %s", source, payload.Title),
+		Title:       incTitle,
 		Description: &desc,
-		Resolved:    isResolved,
+		Resolved:    false,
 	}
 
 	if err := h.IncidentService.Create(c.Request().Context(), &[]entities.Incident{inc}); err != nil {

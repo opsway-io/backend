@@ -1,11 +1,13 @@
 package changelogs
 
 import (
+	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/entities"
+	"github.com/opsway-io/backend/internal/investigation"
 	hs "github.com/opsway-io/backend/internal/rest/handlers"
 	"github.com/opsway-io/backend/internal/rest/helpers"
 )
@@ -90,6 +92,21 @@ func (h *Handlers) PostChangelogEntries(c hs.AuthenticatedContext) error {
 	if err != nil {
 		c.Log.WithError(err).Error("failed to create changelog entry")
 		return echo.ErrInternalServerError
+	}
+
+	if h.InvestigationService != nil {
+		_, _ = h.InvestigationService.TriggerFromEvent(c.Request().Context(), investigation.AgentEventRequest{
+			TeamID:      req.TeamID,
+			Product:     entities.ProductMonitoring,
+			TriggerType: "monitoring.changelog_published",
+			ServiceName: "suite-wide",
+			Title:       fmt.Sprintf("Release Changelog Published: %s", entry.Title),
+			Summary:     fmt.Sprintf("Changelog entry %q was published. %s", entry.Title, req.Content),
+			Metadata: map[string]interface{}{
+				"changelog_id": req.ChangelogID,
+				"entry_id":     entry.ID,
+			},
+		})
 	}
 
 	return c.JSON(http.StatusOK, entry)

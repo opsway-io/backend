@@ -160,6 +160,7 @@ func runAlerter(cmd *cobra.Command, args []string) {
 		l.WithField("module", "investigation"),
 	)
 	investigationSvc.SetEventService(eventService)
+	worker.SetInvestigationService(investigationSvc)
 
 	rcaWorker := incident.NewRCAWorker(
 		eventServiceRCA,

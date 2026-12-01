@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/labstack/echo/v4"
@@ -25,6 +26,8 @@ type AgentTriggerRulePayload struct {
 	Threshold                float64                           `json:"threshold"`
 	WindowSeconds            int                               `json:"windowSeconds"`
 	Pattern                  string                            `json:"pattern"`
+	ScheduleCron             string                            `json:"scheduleCron"`
+	CustomPrompt             string                            `json:"customPrompt"`
 	CooldownMinutes          int                               `json:"cooldownMinutes"`
 	CreateIncident           bool                              `json:"createIncident"`
 	RemediationLevelOverride entities.RemediationAutonomyLevel `json:"remediationLevelOverride"`
@@ -33,6 +36,29 @@ type AgentTriggerRulePayload struct {
 type DeleteTriggerRuleRequest struct {
 	TeamID uint `param:"teamId" validate:"required,numeric,gte=0"`
 	RuleID uint `param:"ruleId" validate:"required,numeric,gte=0"`
+}
+
+func countEnabledTriggerRules(rules []entities.AgentTriggerRule, excludeRuleID uint) int {
+	count := 0
+	for _, r := range rules {
+		if r.ID != excludeRuleID && r.Enabled {
+			count++
+		}
+	}
+	return count
+}
+
+func hasIngestOrAdminScope(scopes []string) bool {
+	if len(scopes) == 0 {
+		return true
+	}
+	for _, raw := range scopes {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "all", "ingest", "admin":
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handlers) GetAgentTriggers(c hs.AuthenticatedContext) error {
@@ -46,6 +72,7 @@ func (h *Handlers) GetAgentTriggers(c hs.AuthenticatedContext) error {
 	}
 	return c.JSON(http.StatusOK, map[string]interface{}{
 		"triggers": rules,
+		"catalog":  investigation.GetTriggerCatalog(),
 	})
 }
 
@@ -57,19 +84,20 @@ func (h *Handlers) PostAgentTrigger(c hs.AuthenticatedContext) error {
 	if req.Product == "" || req.TriggerType == "" || req.Name == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "product, triggerType, and name are required")
 	}
-	if h.UsageGuard != nil {
+	if req.Enabled && h.UsageGuard != nil {
 		limit := h.UsageGuard.GetTeamTriggerRuleLimit(c.Request().Context(), req.TeamID)
 		if limit >= 0 {
 			existing, err := h.InvestigationService.ListTriggerRules(c.Request().Context(), req.TeamID)
-			if err == nil && len(existing) >= limit {
+			activeCount := countEnabledTriggerRules(existing, 0)
+			if err == nil && activeCount >= limit {
 				return c.JSON(http.StatusPaymentRequired, map[string]interface{}{
 					"code":       "QUOTA_EXCEEDED",
 					"product":    entities.ProductManagedAgent,
 					"quotaKey":   "trigger_rules",
-					"used":       len(existing),
+					"used":       activeCount,
 					"limit":      limit,
 					"message":    "Active trigger rule limit reached for your plan.",
-					"upgradeUrl": "/settings/billing",
+					"upgradeUrl": "/billing",
 				})
 			}
 		}
@@ -85,11 +113,16 @@ func (h *Handlers) PostAgentTrigger(c hs.AuthenticatedContext) error {
 		Threshold:                req.Threshold,
 		WindowSeconds:            req.WindowSeconds,
 		Pattern:                  req.Pattern,
+		ScheduleCron:             req.ScheduleCron,
+		CustomPrompt:             req.CustomPrompt,
 		CooldownMinutes:          req.CooldownMinutes,
 		CreateIncident:           req.CreateIncident,
 		RemediationLevelOverride: req.RemediationLevelOverride,
 	})
 	if err != nil {
+		if strings.Contains(err.Error(), "cron") || strings.Contains(err.Error(), "@every") {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
 		return echo.ErrInternalServerError
 	}
 	return c.JSON(http.StatusCreated, rule)
@@ -100,7 +133,35 @@ func (h *Handlers) PutAgentTrigger(c hs.AuthenticatedContext) error {
 	if err != nil {
 		return echo.ErrBadRequest
 	}
+	if req.Enabled && h.UsageGuard != nil {
+		limit := h.UsageGuard.GetTeamTriggerRuleLimit(c.Request().Context(), req.TeamID)
+		if limit >= 0 {
+			existing, err := h.InvestigationService.ListTriggerRules(c.Request().Context(), req.TeamID)
+			if err == nil {
+				wasAlreadyEnabled := false
+				for _, r := range existing {
+					if r.ID == req.RuleID && r.Enabled {
+						wasAlreadyEnabled = true
+						break
+					}
+				}
+				activeCount := countEnabledTriggerRules(existing, req.RuleID)
+				if !wasAlreadyEnabled && activeCount >= limit {
+					return c.JSON(http.StatusPaymentRequired, map[string]interface{}{
+						"code":       "QUOTA_EXCEEDED",
+						"product":    entities.ProductManagedAgent,
+						"quotaKey":   "trigger_rules",
+						"used":       activeCount,
+						"limit":      limit,
+						"message":    "Active trigger rule limit reached for your plan.",
+						"upgradeUrl": "/billing",
+					})
+				}
+			}
+		}
+	}
 	updated, err := h.InvestigationService.UpdateTriggerRule(c.Request().Context(), req.TeamID, req.RuleID, &entities.AgentTriggerRule{
+		TriggerType:              req.TriggerType,
 		Name:                     req.Name,
 		Description:              req.Description,
 		Enabled:                  req.Enabled,
@@ -108,6 +169,8 @@ func (h *Handlers) PutAgentTrigger(c hs.AuthenticatedContext) error {
 		Threshold:                req.Threshold,
 		WindowSeconds:            req.WindowSeconds,
 		Pattern:                  req.Pattern,
+		ScheduleCron:             req.ScheduleCron,
+		CustomPrompt:             req.CustomPrompt,
 		CooldownMinutes:          req.CooldownMinutes,
 		CreateIncident:           req.CreateIncident,
 		RemediationLevelOverride: req.RemediationLevelOverride,
@@ -115,6 +178,9 @@ func (h *Handlers) PutAgentTrigger(c hs.AuthenticatedContext) error {
 	if err != nil {
 		if errors.Is(err, investigation.ErrNotFound) {
 			return echo.ErrNotFound
+		}
+		if strings.Contains(err.Error(), "cron") || strings.Contains(err.Error(), "@every") {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
 		return echo.ErrInternalServerError
 	}
@@ -132,18 +198,14 @@ func (h *Handlers) DeleteAgentTrigger(c hs.AuthenticatedContext) error {
 	return c.NoContent(http.StatusNoContent)
 }
 
-func (h *Handlers) PostTeamAgentEvent(c hs.AuthenticatedContext) error {
-	teamReq, err := helpers.Bind[TeamParamRequest](c)
-	if err != nil {
-		return echo.ErrBadRequest
-	}
+func (h *Handlers) dispatchTeamAgentEvent(c echo.Context, teamID uint) error {
 	var payload investigation.AgentEventRequest
 	if err := json.NewDecoder(c.Request().Body).Decode(&payload); err != nil {
 		return echo.ErrBadRequest
 	}
-	payload.TeamID = teamReq.TeamID
+	payload.TeamID = teamID
 	if payload.Product == "" {
-		payload.Product = "webhook"
+		payload.Product = entities.ProductWebhook
 	}
 	if payload.TriggerType == "" {
 		payload.TriggerType = "webhook.custom_alert"
@@ -163,6 +225,38 @@ func (h *Handlers) PostTeamAgentEvent(c hs.AuthenticatedContext) error {
 		})
 	}
 	return c.JSON(http.StatusCreated, inv)
+}
+
+func (h *Handlers) PostTeamAgentEvent(c hs.AuthenticatedContext) error {
+	teamReq, err := helpers.Bind[TeamParamRequest](c)
+	if err != nil {
+		return echo.ErrBadRequest
+	}
+	return h.dispatchTeamAgentEvent(c, teamReq.TeamID)
+}
+
+// PostTeamAgentEventWithApiKeyOrSession accepts either a scoped Team API Key ("Bearer opsway_...")
+// or delegates to the authenticated user session middleware chain.
+func (h *Handlers) PostTeamAgentEventWithApiKeyOrSession(sessionHandler echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		authHeader := strings.TrimSpace(c.Request().Header.Get("Authorization"))
+		if strings.HasPrefix(authHeader, "Bearer opsway_") && h.ApiKeyService != nil {
+			rawKey := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+			teamID64, err := strconv.ParseUint(c.Param("teamId"), 10, 64)
+			if err != nil || teamID64 == 0 {
+				return echo.ErrBadRequest
+			}
+			apiKey, err := h.ApiKeyService.GetByPlaintext(c.Request().Context(), rawKey)
+			if err != nil || apiKey == nil || apiKey.TeamID != uint(teamID64) {
+				return echo.ErrUnauthorized
+			}
+			if !hasIngestOrAdminScope(apiKey.Scopes) {
+				return echo.NewHTTPError(http.StatusForbidden, "API key requires 'ingest', 'admin', or 'all' scope")
+			}
+			return h.dispatchTeamAgentEvent(c, apiKey.TeamID)
+		}
+		return sessionHandler(c)
+	}
 }
 
 func (h *Handlers) checkInternalAuth(c echo.Context) bool {
