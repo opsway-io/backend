@@ -1,0 +1,23 @@
+name: Contract Testing (Pact)
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [master]
+  pull_request: {}
+  workflow_dispatch: {}
+
+jobs:
+  contracts:
+    name: Verify Pact Consumer-Provider Contracts
+    runs-on: arc-runner-set
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Run contract verification
+        run: go test -v ./internal/contracts/...

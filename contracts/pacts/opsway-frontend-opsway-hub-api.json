@@ -1,0 +1,49 @@
+{
+  "consumer": {
+    "name": "opsway-frontend"
+  },
+  "provider": {
+    "name": "opsway-hub-api"
+  },
+  "interactions": [
+    {
+      "description": "health check returns 200 OK",
+      "request": {
+        "method": "GET",
+        "path": "/v1/healthz"
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "description": "incident analytics returns DORA metrics contract",
+      "request": {
+        "method": "GET",
+        "path": "/v1/teams/1/incidents/analytics?days=30"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "requiredKeys": [
+          "windowDays",
+          "totalIncidents",
+          "resolvedIncidents",
+          "acknowledgedIncidents",
+          "mttrSeconds",
+          "mttaSeconds",
+          "mtbfSeconds",
+          "incidentRatePerDay",
+          "doraRating"
+        ]
+      }
+    }
+  ],
+  "metadata": {
+    "pactSpecification": {
+      "version": "2.0.0"
+    }
+  }
+}

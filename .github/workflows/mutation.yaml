@@ -1,0 +1,30 @@
+name: Go Mutation Testing
+
+permissions:
+  contents: read
+
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch: {}
+
+jobs:
+  mutation:
+    name: Mutation Testing (gremlins)
+    runs-on: arc-runner-set
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Install gremlins
+        run: go install github.com/go-gremlins/gremlins/cmd/gremlins@latest
+
+      - name: Run mutation tests on core domain packages
+        run: |
+          gremlins unleash ./internal/prober/...
+          gremlins unleash ./internal/issuetracker/...
+          gremlins unleash ./internal/rest/controllers/incidents/...
