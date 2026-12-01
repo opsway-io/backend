@@ -203,6 +203,36 @@ func (_m *Repository) GetByTeamID(ctx context.Context, teamID uint) (*[]entities
 	return r0, r1
 }
 
+// GetUnconcluded provides a mock function with given fields: ctx, now
+func (_m *Repository) GetUnconcluded(ctx context.Context, now time.Time) (*[]entities.Maintenance, error) {
+	ret := _m.Called(ctx, now)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetUnconcluded")
+	}
+
+	var r0 *[]entities.Maintenance
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, time.Time) (*[]entities.Maintenance, error)); ok {
+		return rf(ctx, now)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, time.Time) *[]entities.Maintenance); ok {
+		r0 = rf(ctx, now)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*[]entities.Maintenance)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, time.Time) error); ok {
+		r1 = rf(ctx, now)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // GetUnnotified provides a mock function with given fields: ctx, now
 func (_m *Repository) GetUnnotified(ctx context.Context, now time.Time) (*[]entities.Maintenance, error) {
 	ret := _m.Called(ctx, now)
@@ -226,6 +256,36 @@ func (_m *Repository) GetUnnotified(ctx context.Context, now time.Time) (*[]enti
 
 	if rf, ok := ret.Get(1).(func(context.Context, time.Time) error); ok {
 		r1 = rf(ctx, now)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// GetUnreminded provides a mock function with given fields: ctx, now, reminderWindow
+func (_m *Repository) GetUnreminded(ctx context.Context, now time.Time, reminderWindow time.Duration) (*[]entities.Maintenance, error) {
+	ret := _m.Called(ctx, now, reminderWindow)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetUnreminded")
+	}
+
+	var r0 *[]entities.Maintenance
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, time.Time, time.Duration) (*[]entities.Maintenance, error)); ok {
+		return rf(ctx, now, reminderWindow)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, time.Time, time.Duration) *[]entities.Maintenance); ok {
+		r0 = rf(ctx, now, reminderWindow)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*[]entities.Maintenance)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, time.Time, time.Duration) error); ok {
+		r1 = rf(ctx, now, reminderWindow)
 	} else {
 		r1 = ret.Error(1)
 	}
