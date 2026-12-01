@@ -39,6 +39,8 @@ type QuotaItem struct {
 type MonitoringUsage struct {
 	Tier                  entities.EntitlementTier `json:"tier"`
 	Enabled               bool                     `json:"enabled"`
+	RetentionDays         int                      `json:"retentionDays"`
+	MaxRetentionDays      int                      `json:"maxRetentionDays"`
 	Quotas                []QuotaItem              `json:"quotas"`
 	ProbeExecutions       int64                    `json:"probeExecutions"`
 	ActiveHeartbeats      int64                    `json:"activeHeartbeats"`
@@ -63,6 +65,8 @@ type LogSearchUsage struct {
 type ManagedAgentUsage struct {
 	Tier                  entities.EntitlementTier `json:"tier"`
 	Enabled               bool                     `json:"enabled"`
+	RetentionDays         int                      `json:"retentionDays"`
+	MaxRetentionDays      int                      `json:"maxRetentionDays"`
 	Quotas                []QuotaItem              `json:"quotas"`
 	ManagedRuns           int64                    `json:"managedRuns"`
 	ByoaRuns              int64                    `json:"byoaRuns"`
@@ -174,16 +178,17 @@ type TeamUsageResponse struct {
 }
 
 type LogSettings struct {
-	RetentionDays         int                      `json:"retentionDays"`
-	DefaultRetentionDays  int                      `json:"defaultRetentionDays"`
-	MaxRetentionDays      int                      `json:"maxRetentionDays"`
-	ColdRetentionDays     int                      `json:"coldRetentionDays"`
-	Tier                  entities.EntitlementTier `json:"tier"`
-	CanCustomizeRetention bool                     `json:"canCustomizeRetention"`
-	RedactPII             bool                     `json:"redactPii"`
-	RedactCustomPatterns  []string                 `json:"redactCustomPatterns"`
-	DropDebug             bool                     `json:"dropDebug"`
-	DropHealthchecks      bool                     `json:"dropHealthchecks"`
+	RetentionDays               int                      `json:"retentionDays"`
+	DefaultRetentionDays        int                      `json:"defaultRetentionDays"`
+	MaxRetentionDays            int                      `json:"maxRetentionDays"`
+	ColdRetentionDays           int                      `json:"coldRetentionDays"`
+	MaxColdSpilloverBytesPerDay int64                    `json:"maxColdSpilloverBytesPerDay"`
+	Tier                        entities.EntitlementTier `json:"tier"`
+	CanCustomizeRetention       bool                     `json:"canCustomizeRetention"`
+	RedactPII                   bool                     `json:"redactPii"`
+	RedactCustomPatterns        []string                 `json:"redactCustomPatterns"`
+	DropDebug                   bool                     `json:"dropDebug"`
+	DropHealthchecks            bool                     `json:"dropHealthchecks"`
 }
 
 type UpdateLogSettingsInput struct {
@@ -195,12 +200,36 @@ type UpdateLogSettingsInput struct {
 	DropHealthchecks     *bool
 }
 
+type ProductRetentionPolicy struct {
+	RetentionDays        int                      `json:"retentionDays"`
+	DefaultRetentionDays int                      `json:"defaultRetentionDays"`
+	MaxRetentionDays     int                      `json:"maxRetentionDays"`
+	ColdRetentionDays    *int                     `json:"coldRetentionDays,omitempty"`
+	MaxColdRetentionDays *int                     `json:"maxColdRetentionDays,omitempty"`
+	Tier                 entities.EntitlementTier `json:"tier"`
+}
+
+type TeamRetentionSettings struct {
+	Monitoring   ProductRetentionPolicy `json:"monitoring"`
+	LogSearch    ProductRetentionPolicy `json:"logSearch"`
+	ManagedAgent ProductRetentionPolicy `json:"managedAgent"`
+}
+
+type UpdateRetentionSettingsInput struct {
+	MonitoringRetentionDays *int
+	LogRetentionDays        *int
+	LogColdRetentionDays    *int
+	AgentRetentionDays      *int
+}
+
 type Service interface {
 	GetTeamUsage(ctx context.Context, teamID uint, from, to time.Time) (*TeamUsageResponse, error)
 	IncrementCounter(ctx context.Context, teamID uint, product entities.ProductSlug, metricKey string, delta int64) error
 	UpdateOverageSettings(ctx context.Context, teamID uint, allowOverage bool, spendCapCents *int) (*OverageSettings, error)
 	GetLogSettings(ctx context.Context, teamID uint) (*LogSettings, error)
 	UpdateLogSettings(ctx context.Context, teamID uint, input UpdateLogSettingsInput) (*LogSettings, error)
+	GetRetentionSettings(ctx context.Context, teamID uint) (*TeamRetentionSettings, error)
+	UpdateRetentionSettings(ctx context.Context, teamID uint, input UpdateRetentionSettingsInput) (*TeamRetentionSettings, error)
 }
 
 type serviceImpl struct {
@@ -1076,8 +1105,10 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 		Enforcement: enforcement,
 		Products: ProductsUsage{
 			Monitoring: MonitoringUsage{
-				Tier:    monEnt.Tier,
-				Enabled: monEnt.Enabled,
+				Tier:             monEnt.Tier,
+				Enabled:          monEnt.Enabled,
+				RetentionDays:    team.EffectiveMonitoringRetentionDays(monEnt.Tier),
+				MaxRetentionDays: entities.MaxMonitoringRetentionDays(monEnt.Tier),
 				Quotas: []QuotaItem{
 					monQuota,
 					buildQuotaItem("status_pages", "Status Pages", float64(statusPageCount), statusPageLimit, "pages", nil),
@@ -1104,8 +1135,10 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 				LogTriggeredInvestigations: logTriggeredInv,
 			},
 			ManagedAgent: ManagedAgentUsage{
-				Tier:    agentEnt.Tier,
-				Enabled: agentEnt.Enabled,
+				Tier:             agentEnt.Tier,
+				Enabled:          agentEnt.Enabled,
+				RetentionDays:    team.EffectiveAgentRetentionDays(agentEnt.Tier),
+				MaxRetentionDays: entities.MaxAgentRetentionDays(agentEnt.Tier),
 				Quotas: []QuotaItem{
 					agentQuota,
 					agentTokenQuota,
@@ -1207,16 +1240,17 @@ func buildLogSettingsResponse(team *entities.Team, tier entities.EntitlementTier
 		patterns = []string{}
 	}
 	return &LogSettings{
-		RetentionDays:         team.EffectiveLogRetentionDays(tier),
-		DefaultRetentionDays:  entities.DefaultLogRetentionDays(tier),
-		MaxRetentionDays:      entities.MaxLogRetentionDays(tier),
-		ColdRetentionDays:     team.EffectiveLogColdRetentionDays(tier),
-		Tier:                  tier,
-		CanCustomizeRetention: tier == entities.EntitlementTierEnterprise,
-		RedactPII:             team.IsLogRedactPII(),
-		RedactCustomPatterns:  patterns,
-		DropDebug:             team.LogDropDebug,
-		DropHealthchecks:      team.LogDropHealthchecks,
+		RetentionDays:               team.EffectiveLogRetentionDays(tier),
+		DefaultRetentionDays:        entities.DefaultLogRetentionDays(tier),
+		MaxRetentionDays:            entities.MaxLogRetentionDays(tier),
+		ColdRetentionDays:           team.EffectiveLogColdRetentionDays(tier),
+		MaxColdSpilloverBytesPerDay: entities.MaxLogColdSpilloverBytesPerDay(tier),
+		Tier:                        tier,
+		CanCustomizeRetention:       tier == entities.EntitlementTierEnterprise,
+		RedactPII:                   team.IsLogRedactPII(),
+		RedactCustomPatterns:        patterns,
+		DropDebug:                   team.LogDropDebug,
+		DropHealthchecks:            team.LogDropHealthchecks,
 	}
 }
 
@@ -1301,4 +1335,147 @@ func (s *serviceImpl) UpdateLogSettings(ctx context.Context, teamID uint, input 
 	}
 
 	return buildLogSettingsResponse(&team, tier), nil
+}
+
+func (s *serviceImpl) resolveProductTier(ctx context.Context, team *entities.Team, product entities.ProductSlug) entities.EntitlementTier {
+	if isPlatformAdminTeam(ctx, s.db, team.ID) {
+		return entities.EntitlementTierEnterprise
+	}
+	tier := team.MaxEntitlementTier()
+	var ent entities.TeamEntitlement
+	if err := s.db.WithContext(ctx).Where("team_id = ? AND product = ?", team.ID, product).First(&ent).Error; err == nil {
+		if entities.TierRank(ent.Tier) > entities.TierRank(tier) {
+			tier = entities.NormalizeTier(string(ent.Tier))
+		}
+	}
+	return tier
+}
+
+func buildRetentionSettingsResponse(
+	team *entities.Team,
+	monTier entities.EntitlementTier,
+	logTier entities.EntitlementTier,
+	agentTier entities.EntitlementTier,
+) *TeamRetentionSettings {
+	coldDays := team.EffectiveLogColdRetentionDays(logTier)
+	maxCold := entities.MaxLogRetentionDays(logTier)
+	if maxCold < 14 {
+		maxCold = 14
+	}
+	return &TeamRetentionSettings{
+		Monitoring: ProductRetentionPolicy{
+			RetentionDays:        team.EffectiveMonitoringRetentionDays(monTier),
+			DefaultRetentionDays: entities.DefaultMonitoringRetentionDays(monTier),
+			MaxRetentionDays:     entities.MaxMonitoringRetentionDays(monTier),
+			Tier:                 monTier,
+		},
+		LogSearch: ProductRetentionPolicy{
+			RetentionDays:        team.EffectiveLogRetentionDays(logTier),
+			DefaultRetentionDays: entities.DefaultLogRetentionDays(logTier),
+			MaxRetentionDays:     entities.MaxLogRetentionDays(logTier),
+			ColdRetentionDays:    &coldDays,
+			MaxColdRetentionDays: &maxCold,
+			Tier:                 logTier,
+		},
+		ManagedAgent: ProductRetentionPolicy{
+			RetentionDays:        team.EffectiveAgentRetentionDays(agentTier),
+			DefaultRetentionDays: entities.DefaultAgentRetentionDays(agentTier),
+			MaxRetentionDays:     entities.MaxAgentRetentionDays(agentTier),
+			Tier:                 agentTier,
+		},
+	}
+}
+
+func (s *serviceImpl) GetRetentionSettings(ctx context.Context, teamID uint) (*TeamRetentionSettings, error) {
+	var team entities.Team
+	if err := s.db.WithContext(ctx).First(&team, teamID).Error; err != nil {
+		return nil, err
+	}
+	monTier := s.resolveProductTier(ctx, &team, entities.ProductMonitoring)
+	logTier := s.resolveProductTier(ctx, &team, entities.ProductLogSearch)
+	agentTier := s.resolveProductTier(ctx, &team, entities.ProductManagedAgent)
+	return buildRetentionSettingsResponse(&team, monTier, logTier, agentTier), nil
+}
+
+func (s *serviceImpl) UpdateRetentionSettings(ctx context.Context, teamID uint, input UpdateRetentionSettingsInput) (*TeamRetentionSettings, error) {
+	var team entities.Team
+	if err := s.db.WithContext(ctx).First(&team, teamID).Error; err != nil {
+		return nil, err
+	}
+	monTier := s.resolveProductTier(ctx, &team, entities.ProductMonitoring)
+	logTier := s.resolveProductTier(ctx, &team, entities.ProductLogSearch)
+	agentTier := s.resolveProductTier(ctx, &team, entities.ProductManagedAgent)
+
+	updates := map[string]interface{}{}
+
+	if input.MonitoringRetentionDays != nil {
+		days := *input.MonitoringRetentionDays
+		maxDays := entities.MaxMonitoringRetentionDays(monTier)
+		if days <= 0 {
+			updates["monitoring_retention_days"] = nil
+			team.MonitoringRetentionDays = nil
+		} else {
+			if days > maxDays {
+				return nil, fmt.Errorf("monitoring retention of %d days exceeds your %s plan maximum of %d days — upgrade Monitoring to unlock longer retention", days, monTier, maxDays)
+			}
+			updates["monitoring_retention_days"] = days
+			team.MonitoringRetentionDays = &days
+		}
+	}
+
+	if input.LogRetentionDays != nil {
+		days := *input.LogRetentionDays
+		maxDays := entities.MaxLogRetentionDays(logTier)
+		if days <= 0 {
+			updates["log_retention_days"] = nil
+			team.LogRetentionDays = nil
+		} else {
+			if days > maxDays {
+				return nil, fmt.Errorf("log retention of %d days exceeds your %s plan maximum of %d days — upgrade Log Search to unlock longer retention", days, logTier, maxDays)
+			}
+			updates["log_retention_days"] = days
+			team.LogRetentionDays = &days
+		}
+	}
+
+	if input.LogColdRetentionDays != nil {
+		days := *input.LogColdRetentionDays
+		maxColdDays := entities.MaxLogRetentionDays(logTier)
+		if maxColdDays < 14 {
+			maxColdDays = 14
+		}
+		if days <= 0 {
+			updates["log_cold_retention_days"] = nil
+			team.LogColdRetentionDays = nil
+		} else {
+			if days > maxColdDays {
+				return nil, fmt.Errorf("cold storage retention of %d days exceeds your %s plan maximum of %d days — upgrade Log Search to unlock longer retention", days, logTier, maxColdDays)
+			}
+			updates["log_cold_retention_days"] = days
+			team.LogColdRetentionDays = &days
+		}
+	}
+
+	if input.AgentRetentionDays != nil {
+		days := *input.AgentRetentionDays
+		maxDays := entities.MaxAgentRetentionDays(agentTier)
+		if days <= 0 {
+			updates["agent_retention_days"] = nil
+			team.AgentRetentionDays = nil
+		} else {
+			if days > maxDays {
+				return nil, fmt.Errorf("autonomous agent retention of %d days exceeds your %s plan maximum of %d days — upgrade Autonomous Agents to unlock longer retention", days, agentTier, maxDays)
+			}
+			updates["agent_retention_days"] = days
+			team.AgentRetentionDays = &days
+		}
+	}
+
+	if len(updates) > 0 {
+		if err := s.db.WithContext(ctx).Model(&entities.Team{}).Where("id = ?", teamID).Updates(updates).Error; err != nil {
+			return nil, err
+		}
+	}
+
+	return buildRetentionSettingsResponse(&team, monTier, logTier, agentTier), nil
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/opsway-io/backend/internal/changelog"
 	"github.com/opsway-io/backend/internal/check"
 	"github.com/opsway-io/backend/internal/connectors/clickhouse"
+	"github.com/opsway-io/backend/internal/usage"
 	"github.com/opsway-io/backend/internal/connectors/postgres"
 	"github.com/opsway-io/backend/internal/connectors/redis"
 	"github.com/opsway-io/backend/internal/entities"
@@ -267,6 +268,9 @@ func runAPI(cmd *cobra.Command, args []string) {
 			_ = billingService.ResetExpiredFreeUsage(context.Background())
 		}
 	}()
+
+	// Periodically enforce per-team retention policies on ClickHouse checks & Postgres investigations
+	usage.StartRetentionReaper(context.Background(), db, ch_db, l.WithField("component", "retention_reaper"), time.Hour)
 
 	changelogService := changelog.NewService(db)
 

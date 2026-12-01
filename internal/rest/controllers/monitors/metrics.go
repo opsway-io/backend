@@ -163,11 +163,25 @@ func (h *Handlers) GetMonitorMetrics(c hs.AuthenticatedContext) error {
 		return echo.ErrInternalServerError
 	}
 
+	// Clamp requested start time to the team's effective monitoring retention window
+	effectiveStart := req.Start
+	if teamEntity, err := h.TeamService.GetByID(ctx, req.TeamID); err == nil && teamEntity != nil {
+		retentionDays := teamEntity.EffectiveMonitoringRetentionDays(teamEntity.MaxEntitlementTier())
+		minAllowed := time.Now().UTC().AddDate(0, 0, -retentionDays)
+		if effectiveStart == nil || *effectiveStart == "" {
+			s := minAllowed.Format(time.RFC3339)
+			effectiveStart = &s
+		} else if parsed, pErr := time.Parse(time.RFC3339, *effectiveStart); pErr == nil && parsed.Before(minAllowed) {
+			s := minAllowed.Format(time.RFC3339)
+			effectiveStart = &s
+		}
+	}
+
 	metrics, err := h.CheckService.GetMonitorMetricsByMonitorID(
 		ctx,
 		req.TeamID,
 		req.MonitorID,
-		req.Start,
+		effectiveStart,
 		req.End,
 	)
 	if err != nil {

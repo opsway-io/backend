@@ -512,28 +512,26 @@ func (g *Guard) GetTeamPlanLimits(ctx context.Context, teamID uint) map[string]i
 	if err := g.db.WithContext(ctx).First(&team, teamID).Error; err != nil {
 		team.PaymentPlan = entities.PaymentPlanFree
 	}
-	logTier := team.MaxEntitlementTier()
-	var logEnt entities.TeamEntitlement
-	if err := g.db.WithContext(ctx).Where("team_id = ? AND product = ?", teamID, entities.ProductLogSearch).First(&logEnt).Error; err == nil {
-		if entities.TierRank(logEnt.Tier) > entities.TierRank(logTier) {
-			logTier = entities.NormalizeTier(string(logEnt.Tier))
-		}
-	}
-	if isPlatformAdminTeam(ctx, g.db, teamID) {
-		logTier = entities.EntitlementTierEnterprise
-	}
+	logTier := resolveTeamProductTier(ctx, g.db, &team, entities.ProductLogSearch)
+	monTier := resolveTeamProductTier(ctx, g.db, &team, entities.ProductMonitoring)
+	agentTier := resolveTeamProductTier(ctx, g.db, &team, entities.ProductManagedAgent)
+	pantoTier := resolveTeamProductTier(ctx, g.db, &team, entities.ProductPantomath)
+
 	return map[string]interface{}{
-		"plan":                team.PaymentPlan,
-		"allowOverage":        team.AllowOverage,
-		"maxEntitlementTier":  team.MaxEntitlementTier(),
-		"maxRepos":            team.GetPantomathRepoLimit(),
-		"maxVectorChunks":     team.GetPantomathVectorChunkLimit(),
-		"maxTokensPerRun":     team.GetAgentTokenLimitPerRun(),
-		"maxMonthlyTokens":    team.GetAgentMonthlyTokenLimit(),
-		"mcpRateLimitPerMin":  team.GetMCPGatewayRateLimitPerMin(),
-		"minMonitorFreqSecs":  team.GetMinMonitorFrequencySeconds(),
-		"maxMonitorSteps":     team.GetMaxMonitorSteps(),
-		"logRetentionDays":    team.EffectiveLogRetentionDays(logTier),
+		"plan":                        team.PaymentPlan,
+		"allowOverage":                team.AllowOverage,
+		"maxEntitlementTier":          team.MaxEntitlementTier(),
+		"maxRepos":                    team.GetPantomathRepoLimit(),
+		"maxVectorChunks":             entities.MaxPantomathVectorChunksForTier(pantoTier),
+		"maxTokensPerRun":             team.GetAgentTokenLimitPerRun(),
+		"maxMonthlyTokens":            team.GetAgentMonthlyTokenLimit(),
+		"mcpRateLimitPerMin":          team.GetMCPGatewayRateLimitPerMin(),
+		"minMonitorFreqSecs":          team.GetMinMonitorFrequencySeconds(),
+		"maxMonitorSteps":             team.GetMaxMonitorSteps(),
+		"logRetentionDays":            team.EffectiveLogRetentionDays(logTier),
+		"maxColdSpilloverBytesPerDay": entities.MaxLogColdSpilloverBytesPerDay(logTier),
+		"monitoringRetentionDays":     team.EffectiveMonitoringRetentionDays(monTier),
+		"agentRetentionDays":          team.EffectiveAgentRetentionDays(agentTier),
 	}
 }
 

@@ -67,6 +67,8 @@ type Team struct {
 	WeeklyReportEnabled      *bool       `gorm:"default:true" json:"weeklyReportEnabled,omitempty"`
 	LogRetentionDays         *int        `json:"logRetentionDays,omitempty"`
 	LogColdRetentionDays     *int        `json:"logColdRetentionDays,omitempty"`
+	MonitoringRetentionDays  *int        `json:"monitoringRetentionDays,omitempty"`
+	AgentRetentionDays       *int        `json:"agentRetentionDays,omitempty"`
 	LogRedactPII             *bool       `gorm:"default:true" json:"logRedactPii,omitempty"`
 	LogRedactCustomPatterns  []string    `gorm:"serializer:json" json:"logRedactCustomPatterns,omitempty"`
 	LogDropDebug             bool        `gorm:"not null;default:false" json:"logDropDebug"`
@@ -288,6 +290,97 @@ func (t *Team) EffectiveLogColdRetentionDays(tier EntitlementTier) int {
 		return maxDays
 	}
 	return *t.LogColdRetentionDays
+}
+
+// MaxLogColdSpilloverBytesPerDay caps daily cold-spillover disk usage per tenant
+// based on their Log Search plan tier so Free/Pro tiers cannot exhaust storage.
+func MaxLogColdSpilloverBytesPerDay(tier EntitlementTier) int64 {
+	switch NormalizeTier(string(tier)) {
+	case EntitlementTierEnterprise:
+		return 500 * 1024 * 1024 // 500 MB/day
+	case EntitlementTierPro:
+		return 100 * 1024 * 1024 // 100 MB/day
+	default:
+		return 10 * 1024 * 1024 // 10 MB/day
+	}
+}
+
+func DefaultMonitoringRetentionDays(tier EntitlementTier) int {
+	switch NormalizeTier(string(tier)) {
+	case EntitlementTierEnterprise:
+		return 90
+	case EntitlementTierPro:
+		return 30
+	default:
+		return 7
+	}
+}
+
+func MaxMonitoringRetentionDays(tier EntitlementTier) int {
+	switch NormalizeTier(string(tier)) {
+	case EntitlementTierEnterprise:
+		return 365
+	case EntitlementTierPro:
+		return 30
+	default:
+		return 7
+	}
+}
+
+func (t *Team) EffectiveMonitoringRetentionDays(tier EntitlementTier) int {
+	maxDays := MaxMonitoringRetentionDays(tier)
+	if t == nil || t.MonitoringRetentionDays == nil || *t.MonitoringRetentionDays <= 0 {
+		return DefaultMonitoringRetentionDays(tier)
+	}
+	if *t.MonitoringRetentionDays > maxDays {
+		return maxDays
+	}
+	return *t.MonitoringRetentionDays
+}
+
+func DefaultAgentRetentionDays(tier EntitlementTier) int {
+	switch NormalizeTier(string(tier)) {
+	case EntitlementTierEnterprise:
+		return 180
+	case EntitlementTierPro:
+		return 90
+	default:
+		return 14
+	}
+}
+
+func MaxAgentRetentionDays(tier EntitlementTier) int {
+	switch NormalizeTier(string(tier)) {
+	case EntitlementTierEnterprise:
+		return 365
+	case EntitlementTierPro:
+		return 90
+	default:
+		return 14
+	}
+}
+
+func (t *Team) EffectiveAgentRetentionDays(tier EntitlementTier) int {
+	maxDays := MaxAgentRetentionDays(tier)
+	if t == nil || t.AgentRetentionDays == nil || *t.AgentRetentionDays <= 0 {
+		return DefaultAgentRetentionDays(tier)
+	}
+	if *t.AgentRetentionDays > maxDays {
+		return maxDays
+	}
+	return *t.AgentRetentionDays
+}
+
+// MaxPantomathVectorChunksForTier returns the per-product vector chunk cap for a given tier.
+func MaxPantomathVectorChunksForTier(tier EntitlementTier) int {
+	switch NormalizeTier(string(tier)) {
+	case EntitlementTierEnterprise:
+		return 100000
+	case EntitlementTierPro:
+		return 25000
+	default:
+		return 2500
+	}
 }
 
 func (t *Team) IsLogRedactPII() bool {

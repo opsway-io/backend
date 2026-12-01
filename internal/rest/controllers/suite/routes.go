@@ -80,6 +80,8 @@ func Register(
 	teamGroup.PUT("/entitlements", AuthHandler(h.PutEntitlement))
 	teamGroup.GET("/usage", AuthHandler(h.GetTeamUsage))
 	teamGroup.PUT("/overage-settings", AuthHandler(h.PutOverageSettings))
+	teamGroup.GET("/retention-settings", AuthHandler(h.GetRetentionSettings))
+	teamGroup.PUT("/retention-settings", AuthHandler(h.PutRetentionSettings))
 	teamGroup.GET("/log-settings", AuthHandler(h.GetLogSettings), logSearchMW...)
 	teamGroup.PUT("/log-settings", AuthHandler(h.PutLogSettings), logSearchMW...)
 	teamGroup.PUT("/pantomath/active-product", AuthHandler(h.PutActivePantomathProduct), pantomathMW...)

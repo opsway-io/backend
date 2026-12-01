@@ -823,6 +823,58 @@ func (h *Handlers) PutLogSettings(c hs.AuthenticatedContext) error {
 	return c.JSON(http.StatusOK, res)
 }
 
+func (h *Handlers) GetRetentionSettings(c hs.AuthenticatedContext) error {
+	req, err := helpers.Bind[TeamParamRequest](c)
+	if err != nil {
+		return echo.ErrBadRequest
+	}
+	if h.UsageService == nil {
+		return echo.ErrServiceUnavailable
+	}
+	res, err := h.UsageService.GetRetentionSettings(c.Request().Context(), req.TeamID)
+	if err != nil {
+		c.Log.WithError(err).Error("failed to get retention settings")
+		return echo.ErrInternalServerError
+	}
+	return c.JSON(http.StatusOK, res)
+}
+
+type PutRetentionSettingsRequest struct {
+	TeamID                  uint `param:"teamId" validate:"required,numeric,gte=0"`
+	MonitoringRetentionDays *int `json:"monitoringRetentionDays"`
+	LogRetentionDays        *int `json:"logRetentionDays"`
+	LogColdRetentionDays    *int `json:"logColdRetentionDays"`
+	AgentRetentionDays      *int `json:"agentRetentionDays"`
+}
+
+func (h *Handlers) PutRetentionSettings(c hs.AuthenticatedContext) error {
+	req, err := helpers.Bind[PutRetentionSettingsRequest](c)
+	if err != nil {
+		return echo.ErrBadRequest
+	}
+	if h.UsageService == nil {
+		return echo.ErrServiceUnavailable
+	}
+	res, err := h.UsageService.UpdateRetentionSettings(c.Request().Context(), req.TeamID, usage.UpdateRetentionSettingsInput{
+		MonitoringRetentionDays: req.MonitoringRetentionDays,
+		LogRetentionDays:        req.LogRetentionDays,
+		LogColdRetentionDays:    req.LogColdRetentionDays,
+		AgentRetentionDays:      req.AgentRetentionDays,
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "exceeds your") {
+			return c.JSON(http.StatusPaymentRequired, map[string]interface{}{
+				"code":       "UPGRADE_REQUIRED",
+				"message":    err.Error(),
+				"upgradeUrl": "/billing",
+			})
+		}
+		c.Log.WithError(err).Error("failed to update retention settings")
+		return echo.ErrInternalServerError
+	}
+	return c.JSON(http.StatusOK, res)
+}
+
 type ValidateAPIKeyInternalRequest struct {
 	APIKey string `json:"apiKey"`
 }

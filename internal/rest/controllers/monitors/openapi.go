@@ -427,6 +427,9 @@ func (h *Handlers) PostMonitorsBulk(c hs.AuthenticatedContext) error {
 			Steps: steps,
 		}
 
+		if minFreq := teamEntity.GetMinMonitorFrequencySeconds(); mReq.Settings.FrequencySeconds < minFreq {
+			mReq.Settings.FrequencySeconds = minFreq
+		}
 		m.Settings.SetFrequencySeconds(mReq.Settings.FrequencySeconds)
 
 		entitiesToCreate = append(entitiesToCreate, m)
