@@ -85,6 +85,11 @@ func (h *Handlers) PostLogin(c hs.BaseContext) error {
 
 	h.CookieService.SetAccessToken(c, accessToken)
 	h.CookieService.SetRefreshToken(c, refreshToken)
+	if len(u.Teams) > 0 {
+		if _, hasTeam := h.CookieService.GetActiveTeamID(c); !hasTeam {
+			_ = h.CookieService.SetActiveTeamID(c, u.Teams[0].ID)
+		}
+	}
 
 	return c.JSON(http.StatusOK, newPostLoginResponse(
 		u,
@@ -167,6 +172,11 @@ func (h *Handlers) PostRegister(c hs.BaseContext) error {
 
 	h.CookieService.SetAccessToken(c, accessToken)
 	h.CookieService.SetRefreshToken(c, refreshToken)
+	if len(u.Teams) > 0 {
+		if _, hasTeam := h.CookieService.GetActiveTeamID(c); !hasTeam {
+			_ = h.CookieService.SetActiveTeamID(c, u.Teams[0].ID)
+		}
+	}
 
 	return c.JSON(http.StatusOK, newPostLoginResponse(
 		u,
@@ -222,21 +232,34 @@ func (h *Handlers) PostResetPassword(c hs.BaseContext) error {
 }
 
 func (h *Handlers) PostLogout(c hs.BaseContext) error {
-	// Set cookies to expire immediately
+	cookieDomain := ""
+	cookieSecure := false
+	if h.AuthConfig != nil {
+		cookieDomain = h.AuthConfig.CookieDomain
+		cookieSecure = h.AuthConfig.CookieSecure
+	}
+	// Set cookies to expire immediately across the parent domain
 	c.SetCookie(&http.Cookie{
 		Name:     "access_token",
 		Value:    "",
+		Domain:   cookieDomain,
 		Path:     "/",
 		MaxAge:   -1,
 		HttpOnly: true,
+		Secure:   cookieSecure,
+		SameSite: http.SameSiteLaxMode,
 	})
 	c.SetCookie(&http.Cookie{
 		Name:     "refresh_token",
 		Value:    "",
+		Domain:   cookieDomain,
 		Path:     "/",
 		MaxAge:   -1,
 		HttpOnly: true,
+		Secure:   cookieSecure,
+		SameSite: http.SameSiteLaxMode,
 	})
+	_ = h.CookieService.ClearActiveTeamID(c)
 
 	return c.NoContent(http.StatusOK)
 }

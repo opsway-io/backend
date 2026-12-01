@@ -3,16 +3,28 @@ package suite
 import (
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/apikey"
+	"github.com/opsway-io/backend/internal/catalog"
+	"github.com/opsway-io/backend/internal/entitlement"
 	"github.com/opsway-io/backend/internal/entities"
+	"github.com/opsway-io/backend/internal/hubcontrol"
 	"github.com/opsway-io/backend/internal/investigation"
 	"github.com/opsway-io/backend/internal/mcp"
+	"github.com/opsway-io/backend/internal/notification/email"
 	"github.com/opsway-io/backend/internal/rest/handlers"
+	"github.com/opsway-io/backend/internal/team"
 	"github.com/opsway-io/backend/internal/usage"
+	"github.com/opsway-io/backend/internal/user"
 	"github.com/sirupsen/logrus"
 )
 
 type Handlers struct {
 	InvestigationService investigation.Service
+	EntitlementService   entitlement.Service
+	CatalogService       catalog.Service
+	TeamService          team.Service
+	UserService          user.Service
+	EmailSender          email.Sender
+	LifecyclePublisher   hubcontrol.LifecyclePublisher
 	MCPGateway           mcp.Gateway
 	ApiKeyService        apikey.Service
 	UsageService         usage.Service
@@ -27,6 +39,12 @@ func Register(
 	teamGroup *echo.Group,
 	logger *logrus.Entry,
 	investigationService investigation.Service,
+	entitlementService entitlement.Service,
+	catalogService catalog.Service,
+	teamService team.Service,
+	userService user.Service,
+	emailSender email.Sender,
+	lifecyclePublisher hubcontrol.LifecyclePublisher,
 	mcpGateway mcp.Gateway,
 	apiKeyService apikey.Service,
 	usageService usage.Service,
@@ -44,6 +62,12 @@ func Register(
 	}
 	h := &Handlers{
 		InvestigationService: investigationService,
+		EntitlementService:   entitlementService,
+		CatalogService:       catalogService,
+		TeamService:          teamService,
+		UserService:          userService,
+		EmailSender:          emailSender,
+		LifecyclePublisher:   lifecyclePublisher,
 		MCPGateway:           mcpGateway,
 		ApiKeyService:        apiKeyService,
 		UsageService:         usageService,
@@ -122,11 +146,17 @@ func Register(
 		teamGroup.POST("/agent-events", AuthHandler(h.PostTeamAgentEvent), agentMW...)
 	}
 
-	// Internal Product Hooks (Log-Search Evaluator, Pantomath Deploy Webhooks & Quota Enforcement)
+	// Hub Suite Overview (aggregates Hub-owned metadata & usage without coupling UI to Monitoring endpoints)
+	teamGroup.GET("/hub/overview", AuthHandler(h.GetHubOverview))
+
+	// Internal Product Hooks (Log-Search Evaluator, Pantomath Deploy Webhooks, Quota & Hub Control Plane)
 	root.GET("/internal/agent-triggers", h.GetInternalAgentTriggers)
 	root.POST("/internal/agent-events", h.PostInternalAgentEvent)
 	root.GET("/internal/quota-state", h.GetInternalQuotaState)
 	root.POST("/internal/validate-api-key", h.PostInternalValidateAPIKey)
+	root.POST("/internal/usage/ingest", h.PostInternalUsageIngest)
+	root.POST("/internal/notifications/dispatch", h.PostInternalNotificationsDispatch)
+	root.GET("/internal/teams/:teamId/members", h.GetInternalTeamMembers)
 
 	// Incident Investigations & Remediation Actions
 	teamGroup.GET("/investigations", AuthHandler(h.GetTeamInvestigations), agentMW...)

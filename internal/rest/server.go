@@ -30,6 +30,7 @@ import (
 	"github.com/opsway-io/backend/internal/team"
 	"github.com/opsway-io/backend/internal/user"
 	"github.com/pkg/errors"
+	"github.com/redis/go-redis/v9"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 )
@@ -69,6 +70,7 @@ func NewServer(
 	proberService proberService.Service,
 	db *gorm.DB,
 	ch *gorm.DB,
+	redisClient *redis.Client,
 	statusPageBaseURL string,
 	agentLLMClient llm.Client,
 	mcpGatewayCfg mcp.GatewayConfig,
@@ -96,6 +98,7 @@ func NewServer(
 				"https://logs.opsway.eu",
 				"https://agent-context.opsway.eu",
 				"https://pantomath.opsway.eu",
+				"https://agents.opsway.eu",
 			},
 			AllowCredentials: true,
 		}),
@@ -139,6 +142,7 @@ func NewServer(
 		proberService,
 		db,
 		ch,
+		redisClient,
 		statusPageBaseURL,
 		agentLLMClient,
 		mcpGatewayCfg,

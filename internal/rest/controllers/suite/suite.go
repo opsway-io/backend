@@ -164,7 +164,12 @@ func (h *Handlers) GetEntitlements(c hs.AuthenticatedContext) error {
 	if err != nil {
 		return echo.ErrBadRequest
 	}
-	entitlements, err := h.InvestigationService.GetEntitlements(c.Request().Context(), req.TeamID)
+	var entitlements []entities.TeamEntitlement
+	if h.EntitlementService != nil {
+		entitlements, err = h.EntitlementService.GetEntitlements(c.Request().Context(), req.TeamID)
+	} else {
+		entitlements, err = h.InvestigationService.GetEntitlements(c.Request().Context(), req.TeamID)
+	}
 	if err != nil {
 		c.Log.WithError(err).Error("failed to get team entitlements")
 		return echo.ErrInternalServerError
@@ -193,7 +198,13 @@ func (h *Handlers) PutEntitlement(c hs.AuthenticatedContext) error {
 	// Prevent self-upgrade bypass: PUT /entitlements can only toggle enabled state,
 	// never escalate tier above the team's active Stripe-verified entitlement.
 	currentTier := entities.EntitlementTierFree
-	if existing, err := h.InvestigationService.GetEntitlements(c.Request().Context(), req.TeamID); err == nil {
+	var existing []entities.TeamEntitlement
+	if h.EntitlementService != nil {
+		existing, err = h.EntitlementService.GetEntitlements(c.Request().Context(), req.TeamID)
+	} else {
+		existing, err = h.InvestigationService.GetEntitlements(c.Request().Context(), req.TeamID)
+	}
+	if err == nil {
 		for _, item := range existing {
 			if item.Product == req.Product {
 				currentTier = entities.NormalizeTier(string(item.Tier))
@@ -205,7 +216,7 @@ func (h *Handlers) PutEntitlement(c hs.AuthenticatedContext) error {
 		return c.JSON(http.StatusPaymentRequired, map[string]interface{}{
 			"code":       "UPGRADE_REQUIRED",
 			"message":    "Cannot enable a higher entitlement tier than your active subscription plan.",
-			"upgradeUrl": "/settings/billing",
+			"upgradeUrl": "/billing",
 		})
 	}
 	if h.UsageGuard != nil && req.Tier != "" {
@@ -215,16 +226,24 @@ func (h *Handlers) PutEntitlement(c hs.AuthenticatedContext) error {
 				return c.JSON(http.StatusPaymentRequired, map[string]interface{}{
 					"code":       "UPGRADE_REQUIRED",
 					"message":    "Cannot enable a higher entitlement tier than your active subscription plan.",
-					"upgradeUrl": "/settings/billing",
+					"upgradeUrl": "/billing",
 				})
 			}
 		}
 	}
 
-	ent, err := h.InvestigationService.UpdateEntitlement(c.Request().Context(), req.TeamID, req.Product, currentTier, req.Enabled)
+	var ent *entities.TeamEntitlement
+	if h.EntitlementService != nil {
+		ent, err = h.EntitlementService.UpdateEntitlement(c.Request().Context(), req.TeamID, req.Product, currentTier, req.Enabled)
+	} else {
+		ent, err = h.InvestigationService.UpdateEntitlement(c.Request().Context(), req.TeamID, req.Product, currentTier, req.Enabled)
+	}
 	if err != nil {
 		c.Log.WithError(err).Error("failed to update entitlement")
 		return echo.ErrInternalServerError
+	}
+	if h.LifecyclePublisher != nil {
+		_ = h.LifecyclePublisher.PublishEntitlementChanged(c.Request().Context(), req.TeamID, string(req.Product), string(currentTier), req.Enabled)
 	}
 	return c.JSON(http.StatusOK, ent)
 }
@@ -234,7 +253,12 @@ func (h *Handlers) GetServiceCatalog(c hs.AuthenticatedContext) error {
 	if err != nil {
 		return echo.ErrBadRequest
 	}
-	items, err := h.InvestigationService.ListServiceCatalog(c.Request().Context(), req.TeamID)
+	var items []entities.ServiceCatalogItem
+	if h.CatalogService != nil {
+		items, err = h.CatalogService.ListServiceCatalog(c.Request().Context(), req.TeamID)
+	} else {
+		items, err = h.InvestigationService.ListServiceCatalog(c.Request().Context(), req.TeamID)
+	}
 	if err != nil {
 		c.Log.WithError(err).Error("failed to list service catalog")
 		return echo.ErrInternalServerError
@@ -902,11 +926,23 @@ func (h *Handlers) PostInternalValidateAPIKey(c echo.Context) error {
 	if len(scopes) == 0 {
 		scopes = []string{"all"}
 	}
+	entMap := map[string]map[string]interface{}{}
+	if h.EntitlementService != nil {
+		if ents, entErr := h.EntitlementService.GetEntitlements(c.Request().Context(), apiKey.TeamID); entErr == nil {
+			for _, e := range ents {
+				entMap[string(e.Product)] = map[string]interface{}{
+					"enabled": e.Enabled,
+					"tier":    string(entities.NormalizeTier(string(e.Tier))),
+				}
+			}
+		}
+	}
 	return c.JSON(http.StatusOK, map[string]interface{}{
-		"valid":  true,
-		"teamId": apiKey.TeamID,
-		"tenant": fmt.Sprintf("team_%d", apiKey.TeamID),
-		"scopes": scopes,
+		"valid":        true,
+		"teamId":       apiKey.TeamID,
+		"tenant":       fmt.Sprintf("team_%d", apiKey.TeamID),
+		"scopes":       scopes,
+		"entitlements": entMap,
 	})
 }
 

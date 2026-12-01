@@ -57,6 +57,7 @@ func runGenerate(cmd *cobra.Command, args []string) {
 		nil,
 		nil,
 		nil,
+		nil,
 		"",
 		nil,
 		mcp.GatewayConfig{},

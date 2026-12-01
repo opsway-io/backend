@@ -9,6 +9,8 @@ import (
 	"github.com/markbates/goth/providers/github"
 	"github.com/markbates/goth/providers/google"
 	"github.com/opsway-io/backend/internal/authentication"
+	"github.com/opsway-io/backend/internal/entitlement"
+	"github.com/opsway-io/backend/internal/platform"
 	"github.com/opsway-io/backend/internal/rest/handlers"
 	"github.com/opsway-io/backend/internal/rest/helpers"
 	"github.com/opsway-io/backend/internal/team"
@@ -22,6 +24,8 @@ type Handlers struct {
 	AuthenticationService authentication.Service
 	TeamService           team.Service
 	UserService           user.Service
+	EntitlementService    entitlement.Service
+	PlatformService       platform.Service
 	OAuthConfig           *OAuthConfig
 	AuthConfig            *authentication.Config
 }
@@ -36,6 +40,8 @@ func Register(
 	authenticationService authentication.Service,
 	teamService team.Service,
 	userService user.Service,
+	entitlementService entitlement.Service,
+	platformService platform.Service,
 ) {
 	h := &Handlers{
 		CookieService:         cookieService,
@@ -44,13 +50,19 @@ func Register(
 		AuthConfig:            AuthConfig,
 		TeamService:           teamService,
 		UserService:           userService,
+		EntitlementService:    entitlementService,
+		PlatformService:       platformService,
 	}
 
 	BaseHandler := handlers.BaseHandlerFactory(logger)
 	AuthHandler := handlers.AuthenticatedHandlerFactory(logger)
 
+	e.GET("/auth/.well-known/jwks.json", h.GetJWKS)
+
 	if authRoot != nil {
 		authRoot.GET("/auth/me", AuthHandler(h.GetAuthMe))
+		authRoot.POST("/auth/active-team", AuthHandler(h.PostActiveTeam))
+		authRoot.POST("/auth/product-session", AuthHandler(h.PostProductSession))
 	}
 
 	authGroup := e.Group("/auth")

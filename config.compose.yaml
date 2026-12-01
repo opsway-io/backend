@@ -7,6 +7,7 @@ rest:
 
 authentication:
   secret: "secret"
+  rsa_private_key_pem: ""
   audience: "https://opsway.eu"
   issuer: "opsway.eu"
   expires_in: 1h

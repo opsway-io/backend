@@ -352,6 +352,7 @@ func runAPI(cmd *cobra.Command, args []string) {
 		proberService,
 		db,
 		ch_db,
+		redisClient,
 		conf.StatusPage.BaseURL,
 		agentLLMClient,
 		mcpGatewayCfg,

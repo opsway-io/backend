@@ -8,12 +8,15 @@ import (
 	"github.com/opsway-io/backend/internal/apikey"
 	auth "github.com/opsway-io/backend/internal/authentication"
 	"github.com/opsway-io/backend/internal/billing"
+	"github.com/opsway-io/backend/internal/catalog"
 	"github.com/opsway-io/backend/internal/changelog"
 	"github.com/opsway-io/backend/internal/check"
+	"github.com/opsway-io/backend/internal/entitlement"
 	"github.com/opsway-io/backend/internal/entities"
 	"github.com/opsway-io/backend/internal/escalation"
 	"github.com/opsway-io/backend/internal/event"
 	"github.com/opsway-io/backend/internal/heartbeats"
+	"github.com/opsway-io/backend/internal/hubcontrol"
 	"github.com/opsway-io/backend/internal/incident"
 	"github.com/opsway-io/backend/internal/investigation"
 	"github.com/opsway-io/backend/internal/llm"
@@ -49,6 +52,7 @@ import (
 	"github.com/opsway-io/backend/internal/team"
 	"github.com/opsway-io/backend/internal/usage"
 	"github.com/opsway-io/backend/internal/user"
+	"github.com/redis/go-redis/v9"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 )
@@ -79,10 +83,21 @@ func Register(
 	proberService proberService.Service,
 	db *gorm.DB,
 	ch *gorm.DB,
+	redisClient *redis.Client,
 	statusPageBaseURL string,
 	agentLLMClient llm.Client,
 	mcpGatewayCfg mcp.GatewayConfig,
 ) {
+	// Root-level RS256 JWKS discovery endpoint for all Opsway product backends
+	e.GET("/.well-known/jwks.json", func(c echo.Context) error {
+		jwks, err := authenticationService.GetJWKS(c.Request().Context())
+		if err != nil {
+			return echo.ErrInternalServerError
+		}
+		c.Response().Header().Set("Cache-Control", "public, max-age=300")
+		return c.JSON(200, jwks)
+	})
+
 	AuthGuard := middleware.AuthGuardFactory(logger, authenticationService)
 
 	root := e.Group(
@@ -170,9 +185,16 @@ func Register(
 
 	healthz.Register(root, logger)
 
+	// Hub Control Plane services (decoupled from Monitoring & Autonomous Agents)
+	entitlementService := entitlement.NewService(db)
+	catalogService := catalog.NewService(db)
+	lifecyclePublisher := hubcontrol.NewLifecyclePublisher(redisClient, logger.WithField("module", "hub_lifecycle"))
+	platformService := platform.NewService(db, logger.WithField("module", "platform"))
+	ProductGuard := middleware.ProductGuardFactory(logger, platformService)
+
 	// Authentication
 
-	authentication.Register(root, authRoot, logger, cookieService, oAuthConfig, authConfig, authenticationService, teamService, userService)
+	authentication.Register(root, authRoot, logger, cookieService, oAuthConfig, authConfig, authenticationService, teamService, userService, entitlementService, platformService)
 
 	// Users
 
@@ -187,8 +209,6 @@ func Register(
 	apikeys.Register(authRoot, logger, teamService, apiKeyService)
 
 	// Platform Feature Flags & Owners
-	platformService := platform.NewService(db, logger.WithField("module", "platform"))
-	ProductGuard := middleware.ProductGuardFactory(logger, platformService)
 	platformController.Register(authRoot, logger.WithField("module", "platform"), platformService)
 
 	// Monitoring-gated routes
@@ -235,6 +255,12 @@ func Register(
 		teamsGroup,
 		logger.WithField("module", "suite"),
 		investigationService,
+		entitlementService,
+		catalogService,
+		teamService,
+		userService,
+		emailSender,
+		lifecyclePublisher,
 		mcpGateway,
 		apiKeyService,
 		usageService,
