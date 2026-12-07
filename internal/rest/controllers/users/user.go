@@ -170,5 +170,11 @@ func (h *Handlers) DeleteUser(c hs.AuthenticatedContext) error {
 		return echo.ErrInternalServerError
 	}
 
+	if h.LifecyclePublisher != nil {
+		if pubErr := h.LifecyclePublisher.PublishUserDeleted(c.Request().Context(), req.UserID); pubErr != nil {
+			c.Log.WithError(pubErr).Warn("failed to publish hub.user.deleted lifecycle event")
+		}
+	}
+
 	return c.NoContent(http.StatusNoContent)
 }

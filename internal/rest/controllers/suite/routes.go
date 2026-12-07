@@ -119,6 +119,7 @@ func Register(
 
 	// Cross-Product Service Catalog
 	teamGroup.GET("/service-catalog", AuthHandler(h.GetServiceCatalog))
+	teamGroup.GET("/service-catalog/resources", AuthHandler(h.GetServiceCatalogResources))
 	teamGroup.POST("/service-catalog", AuthHandler(h.PostServiceCatalogItem))
 	teamGroup.PUT("/service-catalog/:serviceId", AuthHandler(h.PutServiceCatalogItem))
 	teamGroup.DELETE("/service-catalog/:serviceId", AuthHandler(h.DeleteServiceCatalogItem))

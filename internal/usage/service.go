@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/opsway-io/backend/internal/entities"
 	"github.com/opsway-io/backend/internal/investigation"
+	"github.com/opsway-io/backend/pkg/hubsdk"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -223,6 +225,7 @@ type UpdateRetentionSettingsInput struct {
 }
 
 type Service interface {
+	SetMonitoringConfig(monitoringURL, internalKey string)
 	GetTeamUsage(ctx context.Context, teamID uint, from, to time.Time) (*TeamUsageResponse, error)
 	IncrementCounter(ctx context.Context, teamID uint, product entities.ProductSlug, metricKey string, delta int64) error
 	UpdateOverageSettings(ctx context.Context, teamID uint, allowOverage bool, spendCapCents *int) (*OverageSettings, error)
@@ -233,14 +236,17 @@ type Service interface {
 }
 
 type serviceImpl struct {
-	db                   *gorm.DB
-	ch                   *gorm.DB
-	investigationService investigation.Service
-	logSearchURL         string
-	logSearchAgentKey    string
-	pantomathURL         string
-	httpClient           *http.Client
-	logger               *logrus.Entry
+	db                    *gorm.DB
+	ch                    *gorm.DB
+	investigationService  investigation.Service
+	monitoringURL         string
+	monitoringInternalKey string
+	monitoringHTTPClient  *http.Client
+	logSearchURL          string
+	logSearchAgentKey     string
+	pantomathURL          string
+	httpClient            *http.Client
+	logger                *logrus.Entry
 }
 
 func NewService(
@@ -256,12 +262,133 @@ func NewService(
 		db:                   db,
 		ch:                   ch,
 		investigationService: investigationService,
+		monitoringHTTPClient: &http.Client{Timeout: 3 * time.Second},
 		logSearchURL:         strings.TrimRight(logSearchURL, "/"),
 		logSearchAgentKey:    logSearchAgentKey,
 		pantomathURL:         strings.TrimRight(pantomathURL, "/"),
 		httpClient:           &http.Client{Timeout: 5 * time.Second},
 		logger:               logger,
 	}
+}
+
+func (s *serviceImpl) SetMonitoringConfig(monitoringURL, internalKey string) {
+	s.monitoringURL = strings.TrimRight(strings.TrimSpace(monitoringURL), "/")
+	s.monitoringInternalKey = strings.TrimSpace(internalKey)
+	if s.monitoringHTTPClient == nil {
+		s.monitoringHTTPClient = &http.Client{Timeout: 3 * time.Second}
+	}
+}
+
+func (s *serviceImpl) fetchMonitoringUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
+	if s.monitoringURL == "" {
+		return nil, nil
+	}
+	client := s.monitoringHTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 3 * time.Second}
+	}
+	q := url.Values{}
+	q.Set("tenant", fmt.Sprintf("team_%d", teamID))
+	q.Set("from", from.UTC().Format(time.RFC3339))
+	q.Set("to", to.UTC().Format(time.RFC3339))
+	endpoint := fmt.Sprintf("%s/v1/internal/usage?%s", s.monitoringURL, q.Encode())
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	internalKey := s.monitoringInternalKey
+	if internalKey == "" {
+		internalKey = s.logSearchAgentKey
+	}
+	if internalKey != "" {
+		req.Header.Set("Authorization", "Bearer "+internalKey)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.WithError(err).Warn("failed to fetch standalone monitoring usage, falling back to local queries")
+		}
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		err = fmt.Errorf("monitoring /v1/internal/usage returned status %d", resp.StatusCode)
+		if s.logger != nil {
+			s.logger.WithError(err).Warn("standalone monitoring usage returned non-200, falling back to local queries")
+		}
+		return nil, err
+	}
+
+	var snap hubsdk.ProductUsageSnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+		if s.logger != nil {
+			s.logger.WithError(err).Warn("failed to decode standalone monitoring usage, falling back to local queries")
+		}
+		return nil, err
+	}
+	return &snap, nil
+}
+
+func mapNumericFloat(m map[string]interface{}, key string) float64 {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0
+	}
+	switch n := v.(type) {
+	case float64:
+		return n
+	case float32:
+		return float64(n)
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	case uint:
+		return float64(n)
+	case uint64:
+		return float64(n)
+	case json.Number:
+		if f, err := n.Float64(); err == nil {
+			return f
+		}
+	}
+	return 0
+}
+
+func parseTopMonitorConsumers(raw []map[string]interface{}, totalProbes int64) []TopMonitorConsumer {
+	out := make([]TopMonitorConsumer, 0, len(raw))
+	for _, entry := range raw {
+		monID := uint64(mapNumericFloat(entry, "monitorId"))
+		if monID == 0 {
+			monID = uint64(mapNumericFloat(entry, "monitor_id"))
+		}
+		probes := int64(mapNumericFloat(entry, "probes"))
+		name, _ := entry["name"].(string)
+		if strings.TrimSpace(name) == "" {
+			if monID > 0 {
+				name = fmt.Sprintf("Monitor #%d", monID)
+			} else {
+				name = "Unknown Monitor"
+			}
+		}
+		share := mapNumericFloat(entry, "sharePct")
+		if share == 0 {
+			share = mapNumericFloat(entry, "share_pct")
+		}
+		if share == 0 && totalProbes > 0 {
+			share = math.Round((float64(probes)/float64(totalProbes))*1000) / 10
+		}
+		out = append(out, TopMonitorConsumer{
+			MonitorID: monID,
+			Name:      name,
+			Probes:    probes,
+			SharePct:  share,
+		})
+	}
+	return out
 }
 
 type pantomathUsageAPIResp struct {
@@ -614,25 +741,55 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	agentEnt := getEnt(entities.ProductManagedAgent)
 	pantoEnt := getEnt(entities.ProductPantomath)
 
-	// 2. Monitoring counts (Postgres)
+	// 2. Monitoring counts (pull from standalone Monitoring service when configured, fallback to local Postgres)
 	var monitorCount, statusPageCount, escalationPolicyCount, heartbeatCount int64
 	var incidentsOpened, notificationsSent, statusPageSubscribers int64
+	var totalProbes int64
 
-	s.db.WithContext(ctx).Model(&entities.Monitor{}).Where("team_id = ?", teamID).Count(&monitorCount)
-	s.db.WithContext(ctx).Model(&entities.StatusPage{}).Where("team_id = ?", teamID).Count(&statusPageCount)
-	s.db.WithContext(ctx).Model(&entities.EscalationPolicy{}).Where("team_id = ?", teamID).Count(&escalationPolicyCount)
-	s.db.WithContext(ctx).Model(&entities.Heartbeat{}).Where("team_id = ?", teamID).Count(&heartbeatCount)
-	s.db.WithContext(ctx).Model(&entities.Incident{}).
-		Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
-		Count(&incidentsOpened)
-	s.db.WithContext(ctx).Table("notification_jobs").
-		Joins("JOIN incidents ON incidents.id = notification_jobs.incident_id").
-		Where("incidents.team_id = ? AND notification_jobs.created_at >= ? AND notification_jobs.created_at <= ?", teamID, from, to).
-		Count(&notificationsSent)
-	s.db.WithContext(ctx).Table("status_page_subscribers").
-		Joins("JOIN status_pages ON status_pages.id = status_page_subscribers.status_page_id").
-		Where("status_pages.team_id = ?", teamID).
-		Count(&statusPageSubscribers)
+	monSnap, monErr := s.fetchMonitoringUsage(ctx, teamID, from, to)
+	useRemoteMonitoring := monSnap != nil && monErr == nil
+	if useRemoteMonitoring {
+		if v, ok := monSnap.UsedQuotas["monitors"]; ok {
+			monitorCount = int64(v)
+		}
+		if v, ok := monSnap.UsedQuotas["status_pages"]; ok {
+			statusPageCount = int64(v)
+		}
+		if v, ok := monSnap.UsedQuotas["escalation_policies"]; ok {
+			escalationPolicyCount = int64(v)
+		}
+		if v, ok := monSnap.Stats["probeExecutions"]; ok {
+			totalProbes = v
+		}
+		if v, ok := monSnap.Stats["activeHeartbeats"]; ok {
+			heartbeatCount = v
+		}
+		if v, ok := monSnap.Stats["notificationsSent"]; ok {
+			notificationsSent = v
+		}
+		if v, ok := monSnap.Stats["incidentsOpened"]; ok {
+			incidentsOpened = v
+		}
+		if v, ok := monSnap.Stats["statusPageSubscribers"]; ok {
+			statusPageSubscribers = v
+		}
+	} else {
+		s.db.WithContext(ctx).Model(&entities.Monitor{}).Where("team_id = ?", teamID).Count(&monitorCount)
+		s.db.WithContext(ctx).Model(&entities.StatusPage{}).Where("team_id = ?", teamID).Count(&statusPageCount)
+		s.db.WithContext(ctx).Model(&entities.EscalationPolicy{}).Where("team_id = ?", teamID).Count(&escalationPolicyCount)
+		s.db.WithContext(ctx).Model(&entities.Heartbeat{}).Where("team_id = ?", teamID).Count(&heartbeatCount)
+		s.db.WithContext(ctx).Model(&entities.Incident{}).
+			Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
+			Count(&incidentsOpened)
+		s.db.WithContext(ctx).Table("notification_jobs").
+			Joins("JOIN incidents ON incidents.id = notification_jobs.incident_id").
+			Where("incidents.team_id = ? AND notification_jobs.created_at >= ? AND notification_jobs.created_at <= ?", teamID, from, to).
+			Count(&notificationsSent)
+		s.db.WithContext(ctx).Table("status_page_subscribers").
+			Joins("JOIN status_pages ON status_pages.id = status_page_subscribers.status_page_id").
+			Where("status_pages.team_id = ?", teamID).
+			Count(&statusPageSubscribers)
+	}
 
 	// 3. Platform & Governance counts (Postgres)
 	var activeMembers, pendingInvitations, serviceCatalogCount, activeAPIKeys, reportsGenerated int64
@@ -727,10 +884,29 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	// 7. Build zero-filled daily timeseries
 	dates, byDate := buildDateSeries(from, to)
 
-	// 7a. ClickHouse probe counts (total, daily, top monitors)
-	var totalProbes int64
+	// 7a. Probe counts & top monitors (remote Monitoring service or ClickHouse fallback)
 	topMonitors := make([]TopMonitorConsumer, 0)
-	if s.ch != nil {
+	if useRemoteMonitoring {
+		var seriesProbes int64
+		for _, d := range monSnap.DailySeries {
+			if pt, ok := byDate[d.Date]; ok {
+				if v, exists := d.Metrics["probes"]; exists {
+					pt.Probes = v
+					seriesProbes += v
+				}
+				if v, exists := d.Metrics["incidents"]; exists {
+					pt.Incidents = v
+				}
+				if v, exists := d.Metrics["notifications"]; exists {
+					pt.Notifications = v
+				}
+			}
+		}
+		if totalProbes == 0 && seriesProbes > 0 {
+			totalProbes = seriesProbes
+		}
+		topMonitors = parseTopMonitorConsumers(monSnap.TopConsumers, totalProbes)
+	} else if s.ch != nil {
 		type chDailyRow struct {
 			Day   time.Time `gorm:"column:day"`
 			Count int64     `gorm:"column:cnt"`
@@ -832,33 +1008,35 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 		}
 	}
 
-	// 7d. Postgres daily incidents & notifications
-	type pgCountDayRow struct {
-		Day   string `gorm:"column:day"`
-		Count int64  `gorm:"column:cnt"`
-	}
-	var incDays []pgCountDayRow
-	s.db.WithContext(ctx).Model(&entities.Incident{}).
-		Select("TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*) AS cnt").
-		Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
-		Group("day").
-		Scan(&incDays)
-	for _, r := range incDays {
-		if pt, ok := byDate[r.Day]; ok {
-			pt.Incidents = r.Count
+	// 7d. Postgres daily incidents & notifications (skipped when standalone Monitoring provided usage)
+	if !useRemoteMonitoring {
+		type pgCountDayRow struct {
+			Day   string `gorm:"column:day"`
+			Count int64  `gorm:"column:cnt"`
 		}
-	}
+		var incDays []pgCountDayRow
+		s.db.WithContext(ctx).Model(&entities.Incident{}).
+			Select("TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*) AS cnt").
+			Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
+			Group("day").
+			Scan(&incDays)
+		for _, r := range incDays {
+			if pt, ok := byDate[r.Day]; ok {
+				pt.Incidents = r.Count
+			}
+		}
 
-	var notifDays []pgCountDayRow
-	s.db.WithContext(ctx).Table("notification_jobs").
-		Select("TO_CHAR(notification_jobs.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*) AS cnt").
-		Joins("JOIN incidents ON incidents.id = notification_jobs.incident_id").
-		Where("incidents.team_id = ? AND notification_jobs.created_at >= ? AND notification_jobs.created_at <= ?", teamID, from, to).
-		Group("day").
-		Scan(&notifDays)
-	for _, r := range notifDays {
-		if pt, ok := byDate[r.Day]; ok {
-			pt.Notifications = r.Count
+		var notifDays []pgCountDayRow
+		s.db.WithContext(ctx).Table("notification_jobs").
+			Select("TO_CHAR(notification_jobs.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*) AS cnt").
+			Joins("JOIN incidents ON incidents.id = notification_jobs.incident_id").
+			Where("incidents.team_id = ? AND notification_jobs.created_at >= ? AND notification_jobs.created_at <= ?", teamID, from, to).
+			Group("day").
+			Scan(&notifDays)
+		for _, r := range notifDays {
+			if pt, ok := byDate[r.Day]; ok {
+				pt.Notifications = r.Count
+			}
 		}
 	}
 

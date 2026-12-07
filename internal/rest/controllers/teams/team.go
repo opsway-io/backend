@@ -299,6 +299,12 @@ func (h *Handlers) DeleteTeam(c hs.AuthenticatedContext) error {
 		return echo.ErrInternalServerError
 	}
 
+	if h.LifecyclePublisher != nil {
+		if pubErr := h.LifecyclePublisher.PublishTeamDeleted(c.Request().Context(), req.TeamID); pubErr != nil {
+			c.Log.WithError(pubErr).Warn("failed to publish hub.team.deleted lifecycle event")
+		}
+	}
+
 	return c.NoContent(http.StatusNoContent)
 }
 

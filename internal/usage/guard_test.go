@@ -1,10 +1,13 @@
 package usage
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/opsway-io/backend/internal/entities"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 func TestComputeEnforcementTransition_FreeShorterGrace(t *testing.T) {
@@ -64,5 +67,77 @@ func TestComputeEnforcementTransition_PaidGraceAndPayAsYouGo(t *testing.T) {
 	st, _, _, _ = ComputeEnforcementTransition(entities.PaymentPlanTeam, true, &capCents, "ingestion_gb", 80, 50, nil, now)
 	if st != entities.QuotaStateThrottled {
 		t.Fatalf("expected THROTTLED when spend cap exceeded, got %s", st)
+	}
+}
+
+func TestGetTeamPlanLimits_IncludesMonitoringLimitsAndMaxRetentionAlias(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if err := db.AutoMigrate(&entities.Team{}, &entities.TeamEntitlement{}, &entities.User{}, &entities.TeamUser{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	freeTeam := entities.Team{Name: "limits-free", PaymentPlan: entities.PaymentPlanFree}
+	proTeam := entities.Team{Name: "limits-pro", PaymentPlan: entities.PaymentPlanPro}
+	entTeam := entities.Team{Name: "limits-ent", PaymentPlan: entities.PaymentPlanEnterprise}
+	custom180 := 180
+	entTeam.MonitoringRetentionDays = &custom180
+
+	if err := db.Create(&freeTeam).Error; err != nil {
+		t.Fatalf("create free team: %v", err)
+	}
+	if err := db.Create(&proTeam).Error; err != nil {
+		t.Fatalf("create pro team: %v", err)
+	}
+	if err := db.Create(&entTeam).Error; err != nil {
+		t.Fatalf("create ent team: %v", err)
+	}
+
+	guard := NewGuard(db, nil, nil, nil, "https://my.opsway.eu", nil)
+
+	freeLimits := guard.GetTeamPlanLimits(context.Background(), freeTeam.ID)
+	if freeLimits["maxMonitors"] != 5 || freeLimits["maxStatusPages"] != 1 || freeLimits["maxHeartbeats"] != 5 {
+		t.Fatalf("unexpected FREE monitoring limits: %+v", freeLimits)
+	}
+	if freeLimits["monitoringRetentionDays"] != 7 || freeLimits["maxRetentionDays"] != 7 {
+		t.Fatalf("expected FREE retention=7 and maxRetentionDays=7, got %+v", freeLimits)
+	}
+	if freeLimits["minMonitorFreqSecs"] != uint64(60) || freeLimits["maxMonitorSteps"] != 3 {
+		t.Fatalf("unexpected FREE freq/steps: %+v", freeLimits)
+	}
+
+	proLimits := guard.GetTeamPlanLimits(context.Background(), proTeam.ID)
+	if proLimits["maxMonitors"] != 50 || proLimits["maxStatusPages"] != 5 || proLimits["maxHeartbeats"] != 50 {
+		t.Fatalf("unexpected PRO monitoring limits: %+v", proLimits)
+	}
+	if proLimits["monitoringRetentionDays"] != 30 || proLimits["maxRetentionDays"] != 30 {
+		t.Fatalf("expected PRO retention=30 and maxRetentionDays=30, got %+v", proLimits)
+	}
+
+	entLimits := guard.GetTeamPlanLimits(context.Background(), entTeam.ID)
+	if entLimits["maxMonitors"] != -1 || entLimits["maxStatusPages"] != -1 || entLimits["maxHeartbeats"] != -1 {
+		t.Fatalf("unexpected ENTERPRISE monitoring limits: %+v", entLimits)
+	}
+	if entLimits["monitoringRetentionDays"] != 180 || entLimits["maxRetentionDays"] != 180 {
+		t.Fatalf("expected ENTERPRISE custom retention=180 and maxRetentionDays=180, got %+v", entLimits)
+	}
+
+	// Verify Monitoring add-on upgrade on a FREE team elevates maxMonitors/maxStatusPages/maxHeartbeats
+	if err := db.Create(&entities.TeamEntitlement{
+		TeamID:  freeTeam.ID,
+		Product: entities.ProductMonitoring,
+		Tier:    entities.EntitlementTierPro,
+		Enabled: true,
+	}).Error; err != nil {
+		t.Fatalf("create addon entitlement: %v", err)
+	}
+	addonLimits := guard.GetTeamPlanLimits(context.Background(), freeTeam.ID)
+	if addonLimits["maxMonitors"] != 50 || addonLimits["maxStatusPages"] != 5 || addonLimits["maxHeartbeats"] != 50 {
+		t.Fatalf("expected Monitoring Pro add-on to elevate monitoring limits, got %+v", addonLimits)
+	}
+	if addonLimits["monitoringRetentionDays"] != 30 || addonLimits["maxRetentionDays"] != 30 {
+		t.Fatalf("expected Monitoring Pro add-on retention=30, got %+v", addonLimits)
 	}
 }

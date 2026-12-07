@@ -263,8 +263,47 @@ func (h *Handlers) GetServiceCatalog(c hs.AuthenticatedContext) error {
 		c.Log.WithError(err).Error("failed to list service catalog")
 		return echo.ErrInternalServerError
 	}
-	return c.JSON(http.StatusOK, map[string]interface{}{
+	resp := map[string]interface{}{
 		"services": items,
+	}
+	if h.CatalogService != nil {
+		if monResources, dErr := h.CatalogService.DiscoverMonitoringResources(c.Request().Context(), req.TeamID); dErr == nil {
+			resp["discoveredResources"] = map[string]interface{}{
+				"monitoring": monResources,
+			}
+		}
+	}
+	return c.JSON(http.StatusOK, resp)
+}
+
+func (h *Handlers) GetServiceCatalogResources(c hs.AuthenticatedContext) error {
+	req, err := helpers.Bind[TeamParamRequest](c)
+	if err != nil {
+		return echo.ErrBadRequest
+	}
+	if h.CatalogService == nil {
+		return c.JSON(http.StatusOK, map[string]interface{}{
+			"teamId":     req.TeamID,
+			"monitoring": []interface{}{},
+			"resources":  []interface{}{},
+		})
+	}
+	monResources, err := h.CatalogService.DiscoverMonitoringResources(c.Request().Context(), req.TeamID)
+	if err != nil {
+		c.Log.WithError(err).Warn("failed to discover monitoring catalog resources")
+		monResources = nil
+	}
+	if monResources == nil {
+		return c.JSON(http.StatusOK, map[string]interface{}{
+			"teamId":     req.TeamID,
+			"monitoring": []interface{}{},
+			"resources":  []interface{}{},
+		})
+	}
+	return c.JSON(http.StatusOK, map[string]interface{}{
+		"teamId":     req.TeamID,
+		"monitoring": monResources,
+		"resources":  monResources,
 	})
 }
 

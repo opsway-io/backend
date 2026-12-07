@@ -1,10 +1,17 @@
 package usage
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/opsway-io/backend/internal/entities"
+	"github.com/opsway-io/backend/pkg/hubsdk"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 func TestBuildQuotaItem(t *testing.T) {
@@ -72,5 +79,155 @@ func TestLogRetentionTierDefaultsAndCaps(t *testing.T) {
 	}
 	if got := freeTeam.EffectiveLogRetentionDays(entities.EntitlementTierEnterprise); got != 180 {
 		t.Fatalf("expected Enterprise custom 180d, got %d", got)
+	}
+}
+
+func openUsagePullTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if err := db.AutoMigrate(
+		&entities.Team{},
+		&entities.User{},
+		&entities.TeamUser{},
+		&entities.TeamInvitation{},
+		&entities.TeamEntitlement{},
+		&entities.Monitor{},
+		&entities.StatusPage{},
+		&entities.StatusPageSubscriber{},
+		&entities.EscalationPolicy{},
+		&entities.Heartbeat{},
+		&entities.Incident{},
+		&entities.NotificationJob{},
+		&entities.ServiceCatalogItem{},
+		&entities.APIKey{},
+		&entities.Report{},
+		&entities.IncidentInvestigation{},
+		&entities.RemediationAction{},
+		&entities.AgentTriggerRule{},
+		&entities.UsageDailyCounter{},
+		&entities.QuotaNotificationState{},
+	); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	return db
+}
+
+func TestGetTeamUsage_PullsRemoteMonitoringSnapshotAndFallsBack(t *testing.T) {
+	db := openUsagePullTestDB(t)
+	team := entities.Team{Name: "remote-mon-team", PaymentPlan: entities.PaymentPlanPro}
+	if err := db.Create(&team).Error; err != nil {
+		t.Fatalf("create team: %v", err)
+	}
+	// Seed 1 local monitor so we can distinguish remote (12) vs local fallback (1)
+	if err := db.Create(&entities.Monitor{TeamID: team.ID, Name: "Local Monitor"}).Error; err != nil {
+		t.Fatalf("create local monitor: %v", err)
+	}
+
+	var gotAuth, gotTenant, gotFrom, gotTo string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/internal/usage" {
+			http.NotFound(w, r)
+			return
+		}
+		gotAuth = r.Header.Get("Authorization")
+		gotTenant = r.URL.Query().Get("tenant")
+		gotFrom = r.URL.Query().Get("from")
+		gotTo = r.URL.Query().Get("to")
+
+		snap := hubsdk.ProductUsageSnapshot{
+			Product: "monitoring",
+			Tenant:  gotTenant,
+			TeamID:  team.ID,
+			UsedQuotas: map[string]float64{
+				"monitors":            12,
+				"status_pages":        3,
+				"escalation_policies": 2,
+			},
+			Stats: map[string]int64{
+				"probeExecutions":       4200,
+				"activeHeartbeats":      7,
+				"notificationsSent":     19,
+				"incidentsOpened":       4,
+				"statusPageSubscribers": 55,
+			},
+			DailySeries: []hubsdk.DailyProductMetric{
+				{
+					Date: "2026-12-02",
+					Metrics: map[string]int64{
+						"probes":        1500,
+						"incidents":     2,
+						"notifications": 6,
+					},
+				},
+			},
+			TopConsumers: []map[string]interface{}{
+				{"monitorId": 101, "name": "Checkout API", "probes": 2100},
+				{"monitorId": 102, "probes": 1050},
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(snap)
+	}))
+	defer srv.Close()
+
+	svc := NewService(db, nil, nil, "", "fallback-key", "", nil)
+	svc.SetMonitoringConfig(srv.URL, "mon-internal-key")
+
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	to := time.Date(2026, 12, 3, 23, 59, 59, 0, time.UTC)
+
+	res, err := svc.GetTeamUsage(context.Background(), team.ID, from, to)
+	if err != nil {
+		t.Fatalf("GetTeamUsage failed: %v", err)
+	}
+	if gotAuth != "Bearer mon-internal-key" {
+		t.Fatalf("expected Authorization Bearer mon-internal-key, got %q", gotAuth)
+	}
+	if gotTenant != "team_1" || gotFrom == "" || gotTo == "" {
+		t.Fatalf("unexpected query params: tenant=%q from=%q to=%q", gotTenant, gotFrom, gotTo)
+	}
+
+	mon := res.Products.Monitoring
+	if mon.ProbeExecutions != 4200 || mon.ActiveHeartbeats != 7 || mon.NotificationsSent != 19 || mon.IncidentsOpened != 4 || mon.StatusPageSubscribers != 55 {
+		t.Fatalf("unexpected remote MonitoringUsage stats: %+v", mon)
+	}
+	if len(mon.Quotas) < 3 || mon.Quotas[0].Used != 12 || mon.Quotas[1].Used != 3 || mon.Quotas[2].Used != 2 {
+		t.Fatalf("unexpected remote MonitoringUsage quotas: %+v", mon.Quotas)
+	}
+	if len(res.TopConsumers.Monitors) != 2 || res.TopConsumers.Monitors[0].Name != "Checkout API" || res.TopConsumers.Monitors[0].SharePct != 50.0 {
+		t.Fatalf("unexpected remote TopConsumers.Monitors: %+v", res.TopConsumers.Monitors)
+	}
+	if res.TopConsumers.Monitors[1].Name != "Monitor #102" || res.TopConsumers.Monitors[1].SharePct != 25.0 {
+		t.Fatalf("unexpected second TopConsumer: %+v", res.TopConsumers.Monitors[1])
+	}
+	var foundDay bool
+	for _, pt := range res.Timeseries {
+		if pt.Date == "2026-12-02" {
+			foundDay = true
+			if pt.Probes != 1500 || pt.Incidents != 2 || pt.Notifications != 6 {
+				t.Fatalf("unexpected timeseries point for 2026-12-02: %+v", pt)
+			}
+		}
+	}
+	if !foundDay {
+		t.Fatalf("expected 2026-12-02 in timeseries")
+	}
+
+	// Verify seamless fallback to local monolith DB when remote monitoring returns 500
+	failingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer failingSrv.Close()
+
+	svc.SetMonitoringConfig(failingSrv.URL, "mon-internal-key")
+	fallbackRes, err := svc.GetTeamUsage(context.Background(), team.ID, from, to)
+	if err != nil {
+		t.Fatalf("GetTeamUsage fallback failed: %v", err)
+	}
+	if fallbackRes.Products.Monitoring.Quotas[0].Used != 1 {
+		t.Fatalf("expected fallback to local monitor count 1, got %v", fallbackRes.Products.Monitoring.Quotas[0].Used)
 	}
 }

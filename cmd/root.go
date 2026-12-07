@@ -54,6 +54,7 @@ type Config struct {
 	Report         ReportConfig                          `mapstructure:"report"`
 	StatusPage     StatusPageConfig                      `mapstructure:"status_page"`
 	Forecaster     ForecasterConfig                      `mapstructure:"forecaster"`
+	Monitoring     MonitoringConfig                      `mapstructure:"monitoring"`
 	LogSearch      LogSearchConfig                       `mapstructure:"log_search"`
 	Pantomath      PantomathConfig                       `mapstructure:"pantomath"`
 	Agent          AgentRunnerConfig                     `mapstructure:"agent"`
@@ -62,6 +63,18 @@ type Config struct {
 
 type PlatformConfig struct {
 	Owners []string `mapstructure:"owners"`
+}
+
+type MonitoringConfig struct {
+	URL         string `mapstructure:"url" default:""`
+	InternalKey string `mapstructure:"internal_key" default:""`
+}
+
+func (c MonitoringConfig) EffectiveInternalKey(fallback string) string {
+	if strings.TrimSpace(c.InternalKey) != "" {
+		return strings.TrimSpace(c.InternalKey)
+	}
+	return strings.TrimSpace(fallback)
 }
 
 type LogSearchConfig struct {

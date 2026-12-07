@@ -3,6 +3,7 @@ package users
 import (
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/authentication"
+	"github.com/opsway-io/backend/internal/hubcontrol"
 	"github.com/opsway-io/backend/internal/rest/handlers"
 	mw "github.com/opsway-io/backend/internal/rest/middleware"
 	"github.com/opsway-io/backend/internal/team"
@@ -14,6 +15,7 @@ type Handlers struct {
 	AuthenticationService authentication.Service
 	TeamService           team.Service
 	UserService           user.Service
+	LifecyclePublisher    hubcontrol.LifecyclePublisher
 }
 
 func Register(
@@ -21,10 +23,16 @@ func Register(
 	logger *logrus.Entry,
 	teamService team.Service,
 	userService user.Service,
+	lifecyclePublisher ...hubcontrol.LifecyclePublisher,
 ) {
+	var pub hubcontrol.LifecyclePublisher
+	if len(lifecyclePublisher) > 0 {
+		pub = lifecyclePublisher[0]
+	}
 	h := &Handlers{
-		TeamService: teamService,
-		UserService: userService,
+		TeamService:        teamService,
+		UserService:        userService,
+		LifecyclePublisher: pub,
 	}
 
 	CurrentUserGuard := mw.CurrentUserGuardFactory(logger)

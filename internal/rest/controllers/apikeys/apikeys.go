@@ -2,6 +2,7 @@ package apikeys
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -137,10 +138,28 @@ func (h *Handlers) DeleteApiKey(c hs.AuthenticatedContext) error {
 		return echo.ErrBadRequest
 	}
 
+	var keyPrefix string
+	if h.LifecyclePublisher != nil {
+		if keys, lookupErr := h.ApiKeyService.GetByTeamID(c.Request().Context(), req.TeamID); lookupErr == nil && keys != nil {
+			for _, k := range *keys {
+				if k.ID == req.KeyID {
+					keyPrefix = strings.TrimSuffix(strings.TrimSpace(k.Prefix), "…")
+					break
+				}
+			}
+		}
+	}
+
 	err = h.ApiKeyService.Delete(c.Request().Context(), req.TeamID, req.KeyID)
 	if err != nil {
 		c.Log.WithError(err).Error("failed to delete api key")
 		return echo.ErrInternalServerError
+	}
+
+	if h.LifecyclePublisher != nil {
+		if pubErr := h.LifecyclePublisher.PublishAPIKeyRevoked(c.Request().Context(), req.TeamID, keyPrefix); pubErr != nil {
+			c.Log.WithError(pubErr).Warn("failed to publish hub.apikey.revoked lifecycle event")
+		}
 	}
 
 	return c.NoContent(http.StatusOK)

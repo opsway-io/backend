@@ -62,11 +62,13 @@ type ToolCallResult struct {
 }
 
 type GatewayConfig struct {
-	LogSearchURL        string
-	LogSearchPublicURL  string
-	LogSearchAgentKey   string
-	PantomathURL        string
-	PantomathEnabled    bool
+	MonitoringURL      string
+	MonitoringAPIKey   string
+	LogSearchURL       string
+	LogSearchPublicURL string
+	LogSearchAgentKey  string
+	PantomathURL       string
+	PantomathEnabled   bool
 }
 
 type Gateway interface {
@@ -311,15 +313,24 @@ func (g *gatewayImpl) CallTool(ctx context.Context, teamID uint, toolName string
 		}, true), nil
 	}
 
+	if strings.HasPrefix(toolName, "monitoring.") && strings.TrimSpace(g.cfg.MonitoringURL) != "" {
+		if res, ok := g.callMonitoringMCP(ctx, teamID, toolName, args); ok {
+			return res, nil
+		}
+	}
+
 	switch toolName {
 	case "monitoring.get_incident_details", "monitoring.get_incident":
+		if g.incidentSvc == nil {
+			return textResult(map[string]interface{}{"error": "incident service unavailable"}, true), nil
+		}
 		incID := uint(getIntArg(args, "incident_id", 0))
 		inc, err := g.incidentSvc.GetByID(ctx, incID)
 		if err != nil || inc == nil || inc.TeamID != teamID {
 			return textResult(map[string]interface{}{"error": "incident not found"}, true), nil
 		}
 		var mon *entities.Monitor
-		if inc.MonitorID != nil {
+		if inc.MonitorID != nil && g.monitorService != nil {
 			mon, _ = g.monitorService.GetMonitorAndSettingsByTeamIDAndID(ctx, teamID, *inc.MonitorID)
 		}
 		var hb *entities.Heartbeat
@@ -337,6 +348,13 @@ func (g *gatewayImpl) CallTool(ctx context.Context, teamID uint, toolName string
 
 	case "monitoring.get_monitor_check_timings", "monitoring.get_probe_history":
 		monID := uint(getIntArg(args, "monitor_id", 0))
+		if g.checkService == nil {
+			return textResult(map[string]interface{}{
+				"monitor_id": monID,
+				"checks":     []interface{}{},
+				"note":       "Check service unavailable",
+			}, false), nil
+		}
 		limit := getIntArg(args, "limit", 15)
 		offset := 0
 		checks, err := g.checkService.GetByTeamIDAndMonitorIDPaginated(ctx, teamID, monID, &offset, &limit)
@@ -379,6 +397,9 @@ func (g *gatewayImpl) CallTool(ctx context.Context, teamID uint, toolName string
 		}, false), nil
 
 	case "monitoring.list_active_incidents":
+		if g.incidentSvc == nil {
+			return textResult(map[string]interface{}{"active_incidents": []interface{}{}}, false), nil
+		}
 		resolved := false
 		offset := 0
 		limit := 25
@@ -455,6 +476,80 @@ func (g *gatewayImpl) CallTool(ctx context.Context, teamID uint, toolName string
 	}
 
 	return textResult(map[string]interface{}{"error": fmt.Sprintf("unknown tool: %s", toolName)}, true), nil
+}
+
+func (g *gatewayImpl) callMonitoringMCP(ctx context.Context, teamID uint, toolName string, args map[string]interface{}) (*ToolCallResult, bool) {
+	baseURL := strings.TrimRight(strings.TrimSpace(g.cfg.MonitoringURL), "/")
+	if baseURL == "" {
+		return nil, false
+	}
+
+	rpcReq := JSONRPCRequest{
+		JSONRPC: "2.0",
+		ID:      1,
+		Method:  "tools/call",
+		Params: mustMarshal(ToolCallParams{
+			Name:      toolName,
+			Arguments: args,
+		}),
+	}
+	bodyBytes, err := json.Marshal(rpcReq)
+	if err != nil {
+		return nil, false
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/mcp", baseURL), bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("X-Opsway-Tenant-ID", fmt.Sprintf("team_%d", teamID))
+
+	apiKey := strings.TrimSpace(g.cfg.MonitoringAPIKey)
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(g.cfg.LogSearchAgentKey)
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+
+	resp, err := g.httpClient.Do(req)
+	if err != nil {
+		g.logger.WithError(err).WithField("tool", toolName).Warn("monitoring MCP request failed, falling back to local execution")
+		return nil, false
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		g.logger.WithFields(logrus.Fields{
+			"tool":   toolName,
+			"status": resp.StatusCode,
+		}).Warn("monitoring MCP returned non-200 status, falling back to local execution")
+		return nil, false
+	}
+
+	respBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, false
+	}
+
+	// Check for method-not-found so Hub can gracefully fall back to local monolith handlers if needed.
+	var probeErr struct {
+		Error *JSONRPCError `json:"error"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(respBytes), &probeErr) == nil && probeErr.Error != nil && probeErr.Error.Code == -32601 {
+		if g.incidentSvc != nil || g.monitorService != nil || g.checkService != nil {
+			return nil, false
+		}
+	}
+
+	result, parseErr := parseMCPToolResponse(respBytes)
+	if parseErr != nil {
+		g.logger.WithError(parseErr).WithField("tool", toolName).Warn("failed to parse monitoring MCP response, falling back to local execution")
+		return nil, false
+	}
+	return result, true
 }
 
 func (g *gatewayImpl) callLogSearchMCP(ctx context.Context, teamID uint, upstreamTool string, args map[string]interface{}) (*ToolCallResult, error) {

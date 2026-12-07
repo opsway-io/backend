@@ -3,6 +3,7 @@ package apikeys
 import (
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/apikey"
+	"github.com/opsway-io/backend/internal/hubcontrol"
 	"github.com/opsway-io/backend/internal/rest/handlers"
 	mw "github.com/opsway-io/backend/internal/rest/middleware"
 	"github.com/opsway-io/backend/internal/team"
@@ -10,7 +11,8 @@ import (
 )
 
 type Handlers struct {
-	ApiKeyService apikey.Service
+	ApiKeyService      apikey.Service
+	LifecyclePublisher hubcontrol.LifecyclePublisher
 }
 
 func Register(
@@ -18,9 +20,15 @@ func Register(
 	logger *logrus.Entry,
 	teamService team.Service,
 	apiKeyService apikey.Service,
+	lifecyclePublisher ...hubcontrol.LifecyclePublisher,
 ) {
+	var pub hubcontrol.LifecyclePublisher
+	if len(lifecyclePublisher) > 0 {
+		pub = lifecyclePublisher[0]
+	}
 	h := &Handlers{
-		ApiKeyService: apiKeyService,
+		ApiKeyService:      apiKeyService,
+		LifecyclePublisher: pub,
 	}
 
 	TeamGuard := mw.TeamGuardFactory(logger, teamService)

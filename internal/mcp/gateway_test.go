@@ -104,3 +104,71 @@ func TestParseMCPToolResponse_PlainJSON(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 }
+
+func TestCallMonitoringMCP_ForwardsToStandaloneMonitoring(t *testing.T) {
+	var receivedAuth string
+	var receivedTenant string
+	var receivedParams ToolCallParams
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mcp" {
+			http.NotFound(w, r)
+			return
+		}
+		receivedAuth = r.Header.Get("Authorization")
+		receivedTenant = r.Header.Get("X-Opsway-Tenant-ID")
+
+		var req JSONRPCRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode rpc req: %v", err)
+		}
+		if err := json.Unmarshal(req.Params, &receivedParams); err != nil {
+			t.Fatalf("decode rpc params: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"remote-monitoring-ok"}]}}`))
+	}))
+	defer srv.Close()
+
+	gw := NewGateway(GatewayConfig{
+		MonitoringURL:    srv.URL,
+		MonitoringAPIKey: "mon-internal-secret",
+	}, nil, nil, nil, nil, nil)
+
+	res, err := gw.CallTool(context.Background(), 7, "monitoring.list_active_incidents", map[string]interface{}{"limit": 10})
+	if err != nil {
+		t.Fatalf("CallTool failed: %v", err)
+	}
+	if receivedAuth != "Bearer mon-internal-secret" {
+		t.Fatalf("expected Authorization Bearer mon-internal-secret, got %q", receivedAuth)
+	}
+	if receivedTenant != "team_7" {
+		t.Fatalf("expected X-Opsway-Tenant-ID team_7, got %q", receivedTenant)
+	}
+	if receivedParams.Name != "monitoring.list_active_incidents" {
+		t.Fatalf("expected tool monitoring.list_active_incidents, got %q", receivedParams.Name)
+	}
+	if res == nil || len(res.Content) == 0 || res.Content[0].Text != "remote-monitoring-ok" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+}
+
+func TestCallMonitoringMCP_FallsBackToLocalOnFailure(t *testing.T) {
+	failingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+	}))
+	defer failingSrv.Close()
+
+	gw := NewGateway(GatewayConfig{
+		MonitoringURL:    failingSrv.URL,
+		MonitoringAPIKey: "mon-internal-secret",
+	}, nil, nil, nil, nil, nil)
+
+	res, err := gw.CallTool(context.Background(), 7, "monitoring.list_active_incidents", map[string]interface{}{})
+	if err != nil {
+		t.Fatalf("expected graceful fallback without error, got %v", err)
+	}
+	if res == nil || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "active_incidents") {
+		t.Fatalf("expected local monolith fallback payload, got %+v", res)
+	}
+}

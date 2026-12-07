@@ -151,6 +151,13 @@ func Register(
 		mcpGatewayCfg.PantomathURL,
 		logger.WithField("module", "usage"),
 	)
+	monitoringInternalKey := mcpGatewayCfg.MonitoringAPIKey
+	if monitoringInternalKey == "" {
+		monitoringInternalKey = mcpGatewayCfg.LogSearchAgentKey
+	}
+	if mcpGatewayCfg.MonitoringURL != "" {
+		usageService.SetMonitoringConfig(mcpGatewayCfg.MonitoringURL, monitoringInternalKey)
+	}
 	usageGuard := usage.NewGuard(
 		db,
 		usageService,
@@ -188,6 +195,9 @@ func Register(
 	// Hub Control Plane services (decoupled from Monitoring & Autonomous Agents)
 	entitlementService := entitlement.NewService(db)
 	catalogService := catalog.NewService(db)
+	if mcpGatewayCfg.MonitoringURL != "" {
+		catalogService.SetMonitoringConfig(mcpGatewayCfg.MonitoringURL, monitoringInternalKey)
+	}
 	lifecyclePublisher := hubcontrol.NewLifecyclePublisher(redisClient, logger.WithField("module", "hub_lifecycle"))
 	platformService := platform.NewService(db, logger.WithField("module", "platform"))
 	ProductGuard := middleware.ProductGuardFactory(logger, platformService)
@@ -198,15 +208,15 @@ func Register(
 
 	// Users
 
-	users.Register(authRoot, logger, teamService, userService)
+	users.Register(authRoot, logger, teamService, userService, lifecyclePublisher)
 
 	// Teams
 
-	teamsGroup := teams.Register(authRoot, logger, teamService, userService, billingService, escalationService)
+	teamsGroup := teams.Register(authRoot, logger, teamService, userService, billingService, escalationService, lifecyclePublisher)
 
 	// API Keys
 
-	apikeys.Register(authRoot, logger, teamService, apiKeyService)
+	apikeys.Register(authRoot, logger, teamService, apiKeyService, lifecyclePublisher)
 
 	// Platform Feature Flags & Owners
 	platformController.Register(authRoot, logger.WithField("module", "platform"), platformService)

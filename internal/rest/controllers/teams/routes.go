@@ -5,6 +5,7 @@ import (
 	"github.com/opsway-io/backend/internal/authentication"
 	"github.com/opsway-io/backend/internal/billing"
 	"github.com/opsway-io/backend/internal/escalation"
+	"github.com/opsway-io/backend/internal/hubcontrol"
 	"github.com/opsway-io/backend/internal/rest/handlers"
 	mw "github.com/opsway-io/backend/internal/rest/middleware"
 	"github.com/opsway-io/backend/internal/team"
@@ -18,6 +19,7 @@ type Handlers struct {
 	UserService           user.Service
 	BillingService        billing.Service
 	EscalationService     escalation.Service
+	LifecyclePublisher    hubcontrol.LifecyclePublisher
 }
 
 func Register(
@@ -27,12 +29,18 @@ func Register(
 	userService user.Service,
 	billingService billing.Service,
 	escalationService escalation.Service,
+	lifecyclePublisher ...hubcontrol.LifecyclePublisher,
 ) *echo.Group {
+	var pub hubcontrol.LifecyclePublisher
+	if len(lifecyclePublisher) > 0 {
+		pub = lifecyclePublisher[0]
+	}
 	h := &Handlers{
-		TeamService:       teamService,
-		UserService:       userService,
-		BillingService:    billingService,
-		EscalationService: escalationService,
+		TeamService:        teamService,
+		UserService:        userService,
+		BillingService:     billingService,
+		EscalationService:  escalationService,
+		LifecyclePublisher: pub,
 	}
 
 	TeamGuard := mw.TeamGuardFactory(logger, teamService)

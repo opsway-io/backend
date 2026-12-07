@@ -98,6 +98,17 @@ func DefaultStatusPageLimit(tier EntitlementTier) int {
 	}
 }
 
+func DefaultHeartbeatLimit(tier EntitlementTier) int {
+	switch NormalizeTier(string(tier)) {
+	case EntitlementTierPro:
+		return 50
+	case EntitlementTierEnterprise:
+		return -1
+	default:
+		return 5
+	}
+}
+
 func DefaultMonthlyQuota(product ProductSlug, tier EntitlementTier) int {
 	switch product {
 	case ProductMonitoring:

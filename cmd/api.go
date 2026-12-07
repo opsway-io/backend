@@ -321,6 +321,8 @@ func runAPI(cmd *cobra.Command, args []string) {
 
 	agentLLMClient := llm.NewClient(conf.Agent.LLMBaseURL, conf.Agent.LLMAPIKey, conf.Agent.LLMModel)
 	mcpGatewayCfg := mcp.GatewayConfig{
+		MonitoringURL:      conf.Monitoring.URL,
+		MonitoringAPIKey:   conf.Monitoring.EffectiveInternalKey(conf.LogSearch.AgentAPIKey),
 		LogSearchURL:       conf.LogSearch.URL,
 		LogSearchPublicURL: conf.LogSearch.PublicURL,
 		LogSearchAgentKey:  conf.LogSearch.AgentAPIKey,

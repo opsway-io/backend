@@ -80,6 +80,10 @@ forecaster:
   anomaly_resolve_threshold: 5
   anomaly_cooldown_seconds: 900
 
+monitoring:
+  url: ""
+  internal_key: ""
+
 log_search:
   url: "http://log-search:8080"
   public_url: "https://logs.opsway.eu"

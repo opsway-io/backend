@@ -509,7 +509,9 @@ func (g *Guard) GetTeamTriggerRuleLimit(ctx context.Context, teamID uint) int {
 
 func (g *Guard) GetTeamPlanLimits(ctx context.Context, teamID uint) map[string]interface{} {
 	var team entities.Team
-	if err := g.db.WithContext(ctx).First(&team, teamID).Error; err != nil {
+	if g.db == nil {
+		team.PaymentPlan = entities.PaymentPlanFree
+	} else if err := g.db.WithContext(ctx).First(&team, teamID).Error; err != nil {
 		team.PaymentPlan = entities.PaymentPlanFree
 	}
 	logTier := resolveTeamProductTier(ctx, g.db, &team, entities.ProductLogSearch)
@@ -517,10 +519,25 @@ func (g *Guard) GetTeamPlanLimits(ctx context.Context, teamID uint) map[string]i
 	agentTier := resolveTeamProductTier(ctx, g.db, &team, entities.ProductManagedAgent)
 	pantoTier := resolveTeamProductTier(ctx, g.db, &team, entities.ProductPantomath)
 
+	return buildTeamPlanLimits(&team, monTier, logTier, agentTier, pantoTier)
+}
+
+func buildTeamPlanLimits(
+	team *entities.Team,
+	monTier entities.EntitlementTier,
+	logTier entities.EntitlementTier,
+	agentTier entities.EntitlementTier,
+	pantoTier entities.EntitlementTier,
+) map[string]interface{} {
+	monitoringRetentionDays := team.EffectiveMonitoringRetentionDays(monTier)
+
 	return map[string]interface{}{
 		"plan":                        team.PaymentPlan,
 		"allowOverage":                team.AllowOverage,
 		"maxEntitlementTier":          team.MaxEntitlementTier(),
+		"maxMonitors":                 entities.DefaultMonthlyQuota(entities.ProductMonitoring, monTier),
+		"maxStatusPages":              entities.DefaultStatusPageLimit(monTier),
+		"maxHeartbeats":               entities.DefaultHeartbeatLimit(monTier),
 		"maxRepos":                    team.GetPantomathRepoLimit(),
 		"maxVectorChunks":             entities.MaxPantomathVectorChunksForTier(pantoTier),
 		"maxTokensPerRun":             team.GetAgentTokenLimitPerRun(),
@@ -530,7 +547,8 @@ func (g *Guard) GetTeamPlanLimits(ctx context.Context, teamID uint) map[string]i
 		"maxMonitorSteps":             team.GetMaxMonitorSteps(),
 		"logRetentionDays":            team.EffectiveLogRetentionDays(logTier),
 		"maxColdSpilloverBytesPerDay": entities.MaxLogColdSpilloverBytesPerDay(logTier),
-		"monitoringRetentionDays":     team.EffectiveMonitoringRetentionDays(monTier),
+		"monitoringRetentionDays":     monitoringRetentionDays,
+		"maxRetentionDays":            monitoringRetentionDays,
 		"agentRetentionDays":          team.EffectiveAgentRetentionDays(agentTier),
 	}
 }
