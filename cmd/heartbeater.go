@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"time"
 
 	"github.com/opsway-io/backend/internal/connectors/postgres"
@@ -44,6 +45,10 @@ func runHeartbeater(cmd *cobra.Command, args []string) {
 		l.WithError(err).Fatal("failed to connect to redis")
 	}
 
+	healthSrv := startWorkerHealthServer(ctx, l, func(checkCtx context.Context) error {
+		return redisClient.Ping(checkCtx).Err()
+	})
+
 	db, err := postgres.NewClient(ctx, conf.Postgres)
 	if err != nil {
 		l.WithError(err).Fatal("Failed to create Postgres client")
@@ -66,8 +71,12 @@ func runHeartbeater(cmd *cobra.Command, args []string) {
 		l.WithField("module", "heartbeater"),
 		time.Second*10,
 	)
+	worker.SetRedisClient(redisClient)
 
+	healthSrv.SetReady(true)
 	if err := worker.Start(ctx); err != nil {
+		healthSrv.SetReady(false)
 		l.WithError(err).Fatal("Heartbeater worker exited with error")
 	}
+	healthSrv.SetReady(false)
 }

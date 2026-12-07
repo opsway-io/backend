@@ -57,6 +57,10 @@ func runAlerter(cmd *cobra.Command, args []string) {
 		l.WithError(err).Fatal("failed to connect to redis")
 	}
 
+	healthSrv := startWorkerHealthServer(ctx, l, func(checkCtx context.Context) error {
+		return redisClient.Ping(checkCtx).Err()
+	})
+
 	db, err := postgres.NewClient(ctx, conf.Postgres)
 	if err != nil {
 		l.WithError(err).Fatal("Failed to create Postgres client")
@@ -161,6 +165,7 @@ func runAlerter(cmd *cobra.Command, args []string) {
 	)
 	investigationSvc.SetEventService(eventService)
 	worker.SetInvestigationService(investigationSvc)
+	worker.SetRedisClient(redisClient)
 
 	rcaWorker := incident.NewRCAWorker(
 		eventServiceRCA,
@@ -186,8 +191,11 @@ func runAlerter(cmd *cobra.Command, args []string) {
 		}
 	}()
 
+	healthSrv.SetReady(true)
 	l.Info("Alerter daemon is listening for incidents...")
 	if err := worker.Start(ctx); err != nil {
+		healthSrv.SetReady(false)
 		l.WithError(err).Fatal("Alerter worker exited with error")
 	}
+	healthSrv.SetReady(false)
 }

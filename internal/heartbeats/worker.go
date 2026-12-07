@@ -3,32 +3,43 @@ package heartbeats
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/opsway-io/backend/internal/entities"
 	"github.com/opsway-io/backend/internal/incident"
+	"github.com/redis/go-redis/v9"
 	"github.com/sirupsen/logrus"
 )
 
 type Worker interface {
 	Start(ctx context.Context) error
+	SetRedisClient(rc *redis.Client)
 }
 
 type worker struct {
 	service         Service
 	incidentService incident.Service
+	redisClient     *redis.Client
+	instanceID      string
 	logger          *logrus.Entry
 	interval        time.Duration
 }
 
 func NewWorker(service Service, incidentService incident.Service, logger *logrus.Entry, interval time.Duration) Worker {
+	hostname, _ := os.Hostname()
 	return &worker{
 		service:         service,
 		incidentService: incidentService,
+		instanceID:      fmt.Sprintf("%s-%d", hostname, time.Now().UnixNano()),
 		logger:          logger.WithField("component", "heartbeat_worker"),
 		interval:        interval,
 	}
+}
+
+func (w *worker) SetRedisClient(rc *redis.Client) {
+	w.redisClient = rc
 }
 
 func (w *worker) Start(ctx context.Context) error {
@@ -91,6 +102,24 @@ func FormatHeartbeatFailureDescription(hb entities.Heartbeat) string {
 }
 
 func (w *worker) processExpiredHeartbeats(ctx context.Context) {
+	if w.redisClient != nil {
+		acquired, err := w.redisClient.SetNX(ctx, "heartbeater:expired:lock", w.instanceID, 15*time.Second).Result()
+		if err != nil {
+			w.logger.WithError(err).Warn("failed to acquire heartbeater lock")
+			return
+		}
+		if !acquired {
+			return
+		}
+		defer func() {
+			unlockCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if val, err := w.redisClient.Get(unlockCtx, "heartbeater:expired:lock").Result(); err == nil && val == w.instanceID {
+				_ = w.redisClient.Del(unlockCtx, "heartbeater:expired:lock").Err()
+			}
+		}()
+	}
+
 	heartbeats, err := w.service.GetExpiredHeartbeats(ctx)
 	if err != nil {
 		w.logger.WithError(err).Error("failed to get expired heartbeats")
@@ -103,12 +132,7 @@ func (w *worker) processExpiredHeartbeats(ctx context.Context) {
 			"team_id":      hb.TeamID,
 		})
 
-		l.Info("Heartbeat expired, marking as DOWN and triggering incident")
-
-		if err := w.service.MarkAsDown(ctx, hb.ID); err != nil {
-			l.WithError(err).Error("failed to mark heartbeat as DOWN")
-			continue
-		}
+		l.Info("Heartbeat expired, triggering incident and marking as DOWN")
 
 		desc := FormatHeartbeatFailureDescription(hb)
 		hbId := hb.ID
@@ -125,8 +149,15 @@ func (w *worker) processExpiredHeartbeats(ctx context.Context) {
 			Description: &desc,
 		}
 
+		// Create the incident BEFORE marking the heartbeat DOWN so a transient
+		// failure never leaves a heartbeat stuck in DOWN with no incident.
 		if err := w.incidentService.Create(ctx, &[]entities.Incident{incident}); err != nil {
-			l.WithError(err).Error("failed to create incident for expired heartbeat")
+			l.WithError(err).Error("failed to create incident for expired heartbeat; will retry next tick")
+			continue
+		}
+
+		if err := w.service.MarkAsDown(ctx, hb.ID); err != nil {
+			l.WithError(err).Error("failed to mark heartbeat as DOWN")
 		}
 	}
 }

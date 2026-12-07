@@ -10,11 +10,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yalp/jsonpath"
 
-	"github.com/gammazero/workerpool"
 	"github.com/opsway-io/backend/internal/check"
 	"github.com/opsway-io/backend/internal/connectors/clickhouse"
 	"github.com/opsway-io/backend/internal/connectors/postgres"
@@ -72,8 +72,6 @@ func runProber(cmd *cobra.Command, args []string) {
 		logrus.WithError(err).Fatal("Failed to load config")
 	}
 
-	wp := workerpool.New(conf.Prober.Concurrency)
-
 	l := getLogger(conf.Log)
 
 	l.WithFields(logrus.Fields{
@@ -86,6 +84,10 @@ func runProber(cmd *cobra.Command, args []string) {
 	if err != nil {
 		l.WithError(err).Fatal("failed to connect to redis")
 	}
+
+	healthSrv := startWorkerHealthServer(ctx, l, func(checkCtx context.Context) error {
+		return redisClient.Ping(checkCtx).Err()
+	})
 
 	ch, err := clickhouse.NewClient(ctx, conf.Clickhouse)
 	if err != nil {
@@ -141,15 +143,16 @@ func runProber(cmd *cobra.Command, args []string) {
 		}).Info("Registered prober location heartbeat")
 	}
 
+	// Keep the regional heartbeat alive while this prober is running.
+	// Do NOT unregister on pod shutdown: when multiple prober replicas serve the
+	// same location, unregistering on one pod's rolling restart would falsely mark
+	// the entire region offline. TTL expiration handles true all-pod loss.
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
-				shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				_ = proberService.Unregister(shutdownCtx, locInfo.ID)
-				cancel()
 				return
 			case <-ticker.C:
 				if err := proberService.RegisterHeartbeat(ctx, locInfo); err != nil {
@@ -159,77 +162,100 @@ func runProber(cmd *cobra.Command, args []string) {
 		}
 	}()
 
-	l.Info("Waiting for tasks...")
+	workerCount := conf.Prober.Concurrency
+	if workerCount < 1 {
+		workerCount = 1
+	}
+	if workerCount > 25 {
+		workerCount = 25
+	}
 
-	for {
-		if ctx.Err() != nil {
-			l.Info("Shutting down...")
-			wp.StopWait()
-			l.Info("Goodbye!")
-			return
-		}
+	topic := fmt.Sprintf("prober.tasks.%s", conf.Prober.Location)
+	l.WithFields(logrus.Fields{
+		"topic":       topic,
+		"concurrency": workerCount,
+	}).Info("Starting concurrent at-least-once prober consumers...")
 
-		subscriber, err := eventService.Subscribe(ctx, fmt.Sprintf("prober.tasks.%s", conf.Prober.Location))
+	var wg sync.WaitGroup
+	for w := 0; w < workerCount; w++ {
+		workerEventSvc, err := event.NewService(redisClient, "prober")
 		if err != nil {
-			l.WithError(err).Error("failed to subscribe to prober tasks, retrying in 2 seconds...")
-			select {
-			case <-ctx.Done():
-				l.Info("Shutting down...")
-				wp.StopWait()
-				l.Info("Goodbye!")
-				return
-			case <-time.After(2 * time.Second):
-				continue
-			}
+			l.WithError(err).Fatalf("Failed to create event service for prober worker %d", w)
 		}
 
-		channelClosed := false
-		for !channelClosed {
-			select {
-			case <-ctx.Done():
-				l.Info("Shutting down...")
-				wp.StopWait()
-				l.Info("Goodbye!")
-				return
-			case msg, ok := <-subscriber:
-				if !ok {
-					l.Warn("prober subscriber channel closed, re-subscribing in 2 seconds...")
-					channelClosed = true
+		wg.Add(1)
+		go func(workerID int, svc event.Service) {
+			defer wg.Done()
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+
+				subscriber, err := svc.Subscribe(ctx, topic)
+				if err != nil {
+					l.WithError(err).WithField("worker", workerID).Error("failed to subscribe to prober tasks, retrying in 2 seconds...")
 					select {
 					case <-ctx.Done():
-						l.Info("Shutting down...")
-						wp.StopWait()
-						l.Info("Goodbye!")
 						return
 					case <-time.After(2 * time.Second):
+						continue
 					}
-					break
-				}
-				if msg == nil {
-					continue
 				}
 
-				var task events.ProberTask
-				if err := json.Unmarshal(msg.Payload, &task); err != nil {
-					l.WithError(err).Error("failed to unmarshal prober task")
-					msg.Nack()
-					continue
+				channelClosed := false
+				for !channelClosed {
+					select {
+					case <-ctx.Done():
+						return
+					case msg, ok := <-subscriber:
+						if !ok {
+							l.WithField("worker", workerID).Warn("prober subscriber channel closed, re-subscribing in 2 seconds...")
+							channelClosed = true
+							select {
+							case <-ctx.Done():
+								return
+							case <-time.After(2 * time.Second):
+							}
+							break
+						}
+						if msg == nil {
+							continue
+						}
+
+						var task events.ProberTask
+						if err := json.Unmarshal(msg.Payload, &task); err != nil {
+							l.WithError(err).Error("failed to unmarshal prober task; acknowledging poison message")
+							msg.Ack()
+							continue
+						}
+
+						// Use a drain-safe context so SIGTERM stops accepting new messages
+						// while allowing in-flight probes and ClickHouse writes to finish cleanly.
+						taskCtx, taskCancel := context.WithTimeout(context.Background(), 45*time.Second)
+						taskErr := handleTask(taskCtx, l, httpProber, tcpProber, icmpProber, dnsProber, postgresProber, mysqlProber, redisProber, browserProber, websocketProber, udpProber, task.Monitor, httpResultService, incidentService, conf.Prober.Location, conf.Prober.AvailableLocations, redisClient, conf.Forecaster)
+						taskCancel()
+
+						if taskErr != nil {
+							l.WithError(taskErr).WithField("monitor_id", task.Monitor.ID).Warn("prober task failed to persist; nacking for redelivery")
+							msg.Nack()
+						} else {
+							msg.Ack()
+						}
+					}
 				}
-
-				// Acknowledge receipt before submitting to the workerpool so Watermill's
-				// single-channel stream subscriber can immediately deliver the next probe task
-				// and allow concurrent execution across workerpool workers.
-				msg.Ack()
-
-				wp.Submit(func() {
-					handleTask(ctx, l, httpProber, tcpProber, icmpProber, dnsProber, postgresProber, mysqlProber, redisProber, browserProber, websocketProber, udpProber, task.Monitor, httpResultService, incidentService, conf.Prober.Location, conf.Prober.AvailableLocations, redisClient, conf.Forecaster)
-				})
 			}
-		}
+		}(w, workerEventSvc)
 	}
+
+	healthSrv.SetReady(true)
+	<-ctx.Done()
+	healthSrv.SetReady(false)
+	l.Info("Shutting down prober, draining in-flight probes...")
+	wg.Wait()
+	l.Info("Goodbye!")
 }
 
-func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Service, tcpProber tcp.Service, icmpProber icmp.Service, dnsProber dns.Service, postgresProber probePostgres.Service, mysqlProber probeMysql.Service, redisProber probeRedis.Service, browserProber browser.Service, websocketProber websocket.Service, udpProber udp.Service, m *entities.Monitor, c check.Service, i incident.Service, location string, availableLocations []string, rc *redis.Client, forecasterConfig ForecasterConfig) {
+func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Service, tcpProber tcp.Service, icmpProber icmp.Service, dnsProber dns.Service, postgresProber probePostgres.Service, mysqlProber probeMysql.Service, redisProber probeRedis.Service, browserProber browser.Service, websocketProber websocket.Service, udpProber udp.Service, m *entities.Monitor, c check.Service, i incident.Service, location string, availableLocations []string, rc *redis.Client, forecasterConfig ForecasterConfig) error {
 	l := logger.WithFields(logrus.Fields{
 		"monitor_id": m.ID,
 		"location":   location,
@@ -237,7 +263,7 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 
 	if len(m.Steps) == 0 {
 		l.Error("monitor has no steps")
-		return
+		return nil
 	}
 
 	timeout := time.Duration(m.Settings.GetTimeoutSeconds()) * time.Second
@@ -445,7 +471,7 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 		overallRes.Timing.Phases.Total = totalTime
 	} else {
 		// Should never happen if steps > 0
-		return
+		return nil
 	}
 
 	res := overallRes
@@ -457,15 +483,33 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 
 	failedCount := len(allFailedAssertions)
 
+	var persistErr error
 	if !authFailed {
 		newCheck := mapResultToCheck(m, res, location)
 		if failedCount > 0 {
 			newCheck.StatusCode = 0
 		}
 
-		if err = c.Create(ctx, newCheck); err != nil {
-			l.WithError(err).Error("failed add result to clickhouse")
-			return
+		// Retry transient ClickHouse write errors with exponential backoff so
+		// brief DB hiccups/restarts never silently drop ping results.
+		backoffs := []time.Duration{200 * time.Millisecond, 500 * time.Millisecond, 1 * time.Second}
+		for attempt := 0; attempt <= len(backoffs); attempt++ {
+			if err = c.Create(ctx, newCheck); err == nil {
+				persistErr = nil
+				break
+			}
+			persistErr = err
+			if attempt < len(backoffs) {
+				l.WithError(err).WithField("attempt", attempt+1).Warn("failed to write check to clickhouse, retrying")
+				select {
+				case <-ctx.Done():
+					break
+				case <-time.After(backoffs[attempt]):
+				}
+			}
+		}
+		if persistErr != nil {
+			l.WithError(persistErr).Error("failed add result to clickhouse after retries; continuing to incident evaluation")
 		}
 	}
 
@@ -963,6 +1007,8 @@ func handleTask(ctx context.Context, logger *logrus.Logger, httpProber http.Serv
 			}
 		}
 	}
+
+	return persistErr
 }
 
 type ForecasterPredictResponse struct {

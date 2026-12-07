@@ -22,10 +22,23 @@ type service struct {
 }
 
 func NewService(redisClient *redis.Client, consumerGroup string) (Service, error) {
+	const defaultStreamMaxlen int64 = 100000
 	publisher, err := redisstream.NewPublisher(
 		redisstream.PublisherConfig{
 			Client:     redisClient,
 			Marshaller: redisstream.DefaultMarshallerUnmarshaller{},
+			Maxlens: map[string]int64{
+				"prober.tasks.opsway-dk":                      defaultStreamMaxlen,
+				"prober.tasks.opsway-de":                      defaultStreamMaxlen,
+				"prober.tasks.us-east":                        defaultStreamMaxlen,
+				"prober.tasks.global":                         defaultStreamMaxlen,
+				string(events.EventTypeIncidentCreated):       defaultStreamMaxlen,
+				string(events.EventTypeIncidentResolved):      defaultStreamMaxlen,
+				string(events.EventTypeIncidentPostMortemPublished): defaultStreamMaxlen,
+				string(events.EventTypeMaintenance):           defaultStreamMaxlen,
+				string(events.EventTypeAlertRuleUpdated):      defaultStreamMaxlen,
+				string(events.EventTypeAgentActionRequired):   defaultStreamMaxlen,
+			},
 		},
 		watermill.NewStdLogger(false, false),
 	)

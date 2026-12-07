@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
+	"sync"
 
 	"time"
 
+	"github.com/ThreeDotsLabs/watermill/message"
 	"github.com/opsway-io/backend/internal/entities"
 	"github.com/opsway-io/backend/internal/escalation"
 	"github.com/opsway-io/backend/internal/event"
@@ -22,6 +25,7 @@ import (
 	"github.com/opsway-io/backend/internal/statuspage"
 	"github.com/opsway-io/backend/internal/team"
 	"github.com/opsway-io/backend/internal/user"
+	"github.com/redis/go-redis/v9"
 	"github.com/sirupsen/logrus"
 )
 
@@ -33,6 +37,7 @@ type WorkerConfig struct {
 type Worker interface {
 	Start(ctx context.Context) error
 	SetInvestigationService(invSvc investigation.Service)
+	SetRedisClient(rc *redis.Client)
 }
 
 type worker struct {
@@ -47,11 +52,17 @@ type worker struct {
 	escalationSvc    escalation.Service
 	incidentSvc      incident.Service
 	investigationSvc investigation.Service
+	redisClient      *redis.Client
+	instanceID       string
 	logger           *logrus.Entry
 }
 
 func (w *worker) SetInvestigationService(invSvc investigation.Service) {
 	w.investigationSvc = invSvc
+}
+
+func (w *worker) SetRedisClient(rc *redis.Client) {
+	w.redisClient = rc
 }
 
 func NewWorker(
@@ -67,6 +78,7 @@ func NewWorker(
 	incidentSvc incident.Service,
 	logger *logrus.Entry,
 ) Worker {
+	hostname, _ := os.Hostname()
 	return &worker{
 		config:        config,
 		eventService:  eventService,
@@ -78,6 +90,7 @@ func NewWorker(
 		emailSender:   emailSender,
 		escalationSvc: escalationSvc,
 		incidentSvc:   incidentSvc,
+		instanceID:    fmt.Sprintf("%s-%d", hostname, time.Now().UnixNano()),
 		logger:        logger.WithField("component", "alerting_worker"),
 	}
 }
@@ -115,51 +128,36 @@ func (w *worker) Start(ctx context.Context) error {
 		return fmt.Errorf("failed to subscribe to agent action required stream: %w", err)
 	}
 
-	go func() {
-		for msg := range incidentMessages {
-			w.processMessage(ctx, msg.Payload)
-			msg.Ack()
-		}
-	}()
+	var wg sync.WaitGroup
+	drainConsume := func(ch <-chan *message.Message, fn func(context.Context, []byte)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for msg := range ch {
+				msgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				fn(msgCtx, msg.Payload)
+				cancel()
+				msg.Ack()
+			}
+		}()
+	}
 
-	go func() {
-		for msg := range incidentResolvedMessages {
-			w.processResolvedMessage(ctx, msg.Payload)
-			msg.Ack()
-		}
-	}()
+	drainConsume(incidentMessages, w.processMessage)
+	drainConsume(incidentResolvedMessages, w.processResolvedMessage)
+	drainConsume(incidentPostMortemMessages, w.processPostMortemMessage)
+	drainConsume(maintenanceMessages, w.processMaintenanceMessage)
+	drainConsume(alertRuleUpdatedMessages, w.processAlertRuleUpdatedMessage)
+	drainConsume(agentActionRequiredMessages, w.processAgentActionRequiredMessage)
 
+	wg.Add(1)
 	go func() {
-		for msg := range incidentPostMortemMessages {
-			w.processPostMortemMessage(ctx, msg.Payload)
-			msg.Ack()
-		}
+		defer wg.Done()
+		w.jobScheduler(ctx)
 	}()
-
-	go func() {
-		for msg := range maintenanceMessages {
-			w.processMaintenanceMessage(ctx, msg.Payload)
-			msg.Ack()
-		}
-	}()
-
-	go func() {
-		for msg := range alertRuleUpdatedMessages {
-			w.processAlertRuleUpdatedMessage(ctx, msg.Payload)
-			msg.Ack()
-		}
-	}()
-
-	go func() {
-		for msg := range agentActionRequiredMessages {
-			w.processAgentActionRequiredMessage(ctx, msg.Payload)
-			msg.Ack()
-		}
-	}()
-
-	go w.jobScheduler(ctx)
 
 	<-ctx.Done()
+	w.logger.Info("Shutting down alerting worker, draining in-flight alerts...")
+	wg.Wait()
 	return nil
 }
 
@@ -172,8 +170,25 @@ func (w *worker) jobScheduler(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if w.redisClient != nil {
+				acquired, err := w.redisClient.SetNX(ctx, "alerter:jobs:lock", w.instanceID, 15*time.Second).Result()
+				if err != nil {
+					w.logger.WithError(err).Warn("failed to acquire alerter jobs lock")
+					continue
+				}
+				if !acquired {
+					continue
+				}
+			}
 			w.processEscalationJobs(ctx)
 			w.processNotificationJobs(ctx)
+			if w.redisClient != nil {
+				unlockCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				if val, err := w.redisClient.Get(unlockCtx, "alerter:jobs:lock").Result(); err == nil && val == w.instanceID {
+					_ = w.redisClient.Del(unlockCtx, "alerter:jobs:lock").Err()
+				}
+				cancel()
+			}
 		}
 	}
 }

@@ -24,7 +24,7 @@ func ensureAsyncInsertDSN(dsn string) string {
 	if strings.Contains(dsn, "?") {
 		separator = "&"
 	}
-	return dsn + separator + "async_insert=1&wait_for_async_insert=0"
+	return dsn + separator + "async_insert=1&wait_for_async_insert=1"
 }
 
 func NewClient(ctx context.Context, conf Config) (*gorm.DB, error) {

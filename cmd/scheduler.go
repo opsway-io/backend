@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -52,6 +54,10 @@ func runScheduler(cmd *cobra.Command, args []string) {
 		l.WithError(err).Fatal("failed to connect to redis")
 	}
 
+	healthSrv := startWorkerHealthServer(ctx, l, func(checkCtx context.Context) error {
+		return redisClient.Ping(checkCtx).Err()
+	})
+
 	schedule := monitor.NewSchedule(redisClient)
 
 	eventService, err := event.NewService(redisClient, "")
@@ -65,7 +71,29 @@ func runScheduler(cmd *cobra.Command, args []string) {
 		l.WithError(err).Fatal("failed to connect to postgres")
 	}
 
+	hostname, _ := os.Hostname()
+	instanceID := fmt.Sprintf("%s-%d", hostname, time.Now().UnixNano())
+
 	syncActiveMonitors := func() {
+		// Acquire a short distributed lock so multiple scheduler replicas never race
+		// monitor syncs against Redis/Boomerang.
+		acquired, err := redisClient.SetNX(ctx, "scheduler:sync:lock", instanceID, 60*time.Second).Result()
+		if err != nil {
+			l.WithError(err).Warn("failed to acquire scheduler sync lock")
+			return
+		}
+		if !acquired {
+			l.Debug("another scheduler replica is syncing active monitors; skipping")
+			return
+		}
+		defer func() {
+			unlockCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if val, err := redisClient.Get(unlockCtx, "scheduler:sync:lock").Result(); err == nil && val == instanceID {
+				_ = redisClient.Del(unlockCtx, "scheduler:sync:lock").Err()
+			}
+		}()
+
 		var monitors []entities.Monitor
 		if err := db.WithContext(ctx).
 			Preload("Settings").
@@ -90,7 +118,8 @@ func runScheduler(cmd *cobra.Command, args []string) {
 					_ = db.WithContext(ctx).Model(&mCopy.Settings).Update("locations", mCopy.Settings.Locations).Error
 				}
 			}
-			_ = schedule.Remove(ctx, &mCopy)
+			// Upsert directly without calling Remove first so a mid-sync crash never
+			// leaves a monitor unscheduled.
 			if err := schedule.Add(ctx, &mCopy); err != nil {
 				l.WithError(err).Errorf("failed to add monitor %d to schedule", m.ID)
 			}
@@ -143,10 +172,25 @@ func runScheduler(cmd *cobra.Command, args []string) {
 						"location":   targetLoc,
 					}).Debug("Scheduling probe")
 
-					eventService.Publish(events.ProberTask{
-						Monitor:  m,
-						Location: targetLoc,
-					})
+					var pubErr error
+					backoffs := []time.Duration{150 * time.Millisecond, 400 * time.Millisecond}
+					for attempt := 0; attempt <= len(backoffs); attempt++ {
+						if pubErr = eventService.Publish(events.ProberTask{
+							Monitor:  m,
+							Location: targetLoc,
+						}); pubErr == nil {
+							break
+						}
+						if attempt < len(backoffs) {
+							time.Sleep(backoffs[attempt])
+						}
+					}
+					if pubErr != nil {
+						l.WithError(pubErr).WithFields(logrus.Fields{
+							"monitor_id": m.ID,
+							"location":   targetLoc,
+						}).Error("failed to publish prober task after retries")
+					}
 				}); err != nil {
 					l.WithError(err).Errorf("schedule for location %s exited with error, retrying in 2 seconds...", loc)
 					select {
@@ -190,8 +234,10 @@ func runScheduler(cmd *cobra.Command, args []string) {
 		}
 	}()
 
+	healthSrv.SetReady(true)
 	l.Info("Scheduler running. Waiting for tasks...")
 	<-ctx.Done()
+	healthSrv.SetReady(false)
 	l.Info("Shutting down scheduler...")
 }
 
