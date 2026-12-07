@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/opsway-io/backend/internal/check"
+	"github.com/opsway-io/backend/internal/dataplane"
 	"github.com/opsway-io/backend/internal/entities"
 	"github.com/opsway-io/backend/internal/incident"
 	"github.com/opsway-io/backend/internal/monitor"
@@ -71,20 +72,97 @@ type GatewayConfig struct {
 	PantomathEnabled   bool
 }
 
+type DataPlaneRouter interface {
+	IsBYOCEnabled(ctx context.Context, teamID uint, product entities.ProductSlug) (bool, error)
+	ProxyHTTP(ctx context.Context, teamID uint, product entities.ProductSlug, method, path, rawQuery string, headers http.Header, body []byte) (*dataplane.ProxiedResponse, error)
+}
+
 type Gateway interface {
 	HandleJSONRPC(ctx context.Context, teamID uint, req JSONRPCRequest) *JSONRPCResponse
 	CallTool(ctx context.Context, teamID uint, toolName string, args map[string]interface{}) (*ToolCallResult, error)
 	ListTools(ctx context.Context, teamID uint) []Tool
+	SetDataPlaneRouter(router DataPlaneRouter)
 }
 
 type gatewayImpl struct {
-	cfg            GatewayConfig
-	db             *gorm.DB
-	monitorService monitor.Service
-	checkService   check.Service
-	incidentSvc    incident.Service
-	logger         *logrus.Entry
-	httpClient     *http.Client
+	cfg             GatewayConfig
+	db              *gorm.DB
+	monitorService  monitor.Service
+	checkService    check.Service
+	incidentSvc     incident.Service
+	dataPlaneRouter DataPlaneRouter
+	logger          *logrus.Entry
+	httpClient      *http.Client
+}
+
+func (g *gatewayImpl) SetDataPlaneRouter(router DataPlaneRouter) {
+	g.dataPlaneRouter = router
+}
+
+func (g *gatewayImpl) tryBYOCMCP(
+	ctx context.Context,
+	teamID uint,
+	product entities.ProductSlug,
+	upstreamTool string,
+	args map[string]interface{},
+	bearerKey string,
+) (*ToolCallResult, bool, error) {
+	if g.dataPlaneRouter == nil {
+		return nil, false, nil
+	}
+	enabled, err := g.dataPlaneRouter.IsBYOCEnabled(ctx, teamID, product)
+	if err != nil || !enabled {
+		return nil, false, nil
+	}
+
+	rpcReq := JSONRPCRequest{
+		JSONRPC: "2.0",
+		ID:      1,
+		Method:  "tools/call",
+		Params: mustMarshal(ToolCallParams{
+			Name:      upstreamTool,
+			Arguments: args,
+		}),
+	}
+	bodyBytes, err := json.Marshal(rpcReq)
+	if err != nil {
+		return nil, true, err
+	}
+
+	hdrs := http.Header{
+		"Content-Type":       {"application/json"},
+		"Accept":             {"application/json, text/event-stream"},
+		"X-Opsway-Tenant-ID": {fmt.Sprintf("team_%d", teamID)},
+	}
+	if strings.TrimSpace(bearerKey) != "" {
+		hdrs.Set("Authorization", "Bearer "+strings.TrimSpace(bearerKey))
+	}
+
+	resp, err := g.dataPlaneRouter.ProxyHTTP(ctx, teamID, product, http.MethodPost, "/mcp", "", hdrs, bodyBytes)
+	if err != nil {
+		return textResult(map[string]interface{}{
+			"error":   "byoc_tunnel_offline",
+			"product": product,
+			"message": fmt.Sprintf("BYOC data plane for %s is configured but unreachable (%v). Ensure opsway-relay is connected.", product, err),
+		}, true), true, nil
+	}
+	if resp.Status != http.StatusOK {
+		return textResult(map[string]interface{}{
+			"error":   "byoc_upstream_error",
+			"product": product,
+			"status":  resp.Status,
+			"body":    string(resp.Body),
+		}, true), true, nil
+	}
+	result, parseErr := parseMCPToolResponse(resp.Body)
+	if parseErr != nil {
+		return textResult(map[string]interface{}{
+			"error":   "byoc_invalid_mcp_response",
+			"product": product,
+			"message": parseErr.Error(),
+		}, true), true, nil
+	}
+	return result, true, nil
 }
 
 func NewGateway(
@@ -479,6 +557,17 @@ func (g *gatewayImpl) CallTool(ctx context.Context, teamID uint, toolName string
 }
 
 func (g *gatewayImpl) callMonitoringMCP(ctx context.Context, teamID uint, toolName string, args map[string]interface{}) (*ToolCallResult, bool) {
+	apiKey := strings.TrimSpace(g.cfg.MonitoringAPIKey)
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(g.cfg.LogSearchAgentKey)
+	}
+	if res, handled, err := g.tryBYOCMCP(ctx, teamID, entities.ProductMonitoring, toolName, args, apiKey); handled {
+		if err != nil {
+			return textResult(map[string]interface{}{"error": err.Error()}, true), true
+		}
+		return res, true
+	}
+
 	baseURL := strings.TrimRight(strings.TrimSpace(g.cfg.MonitoringURL), "/")
 	if baseURL == "" {
 		return nil, false
@@ -506,10 +595,6 @@ func (g *gatewayImpl) callMonitoringMCP(ctx context.Context, teamID uint, toolNa
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("X-Opsway-Tenant-ID", fmt.Sprintf("team_%d", teamID))
 
-	apiKey := strings.TrimSpace(g.cfg.MonitoringAPIKey)
-	if apiKey == "" {
-		apiKey = strings.TrimSpace(g.cfg.LogSearchAgentKey)
-	}
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
@@ -553,6 +638,14 @@ func (g *gatewayImpl) callMonitoringMCP(ctx context.Context, teamID uint, toolNa
 }
 
 func (g *gatewayImpl) callLogSearchMCP(ctx context.Context, teamID uint, upstreamTool string, args map[string]interface{}) (*ToolCallResult, error) {
+	apiKey := g.cfg.LogSearchAgentKey
+	if apiKey == "" {
+		apiKey = "valid_agent_key"
+	}
+	if res, handled, err := g.tryBYOCMCP(ctx, teamID, entities.ProductLogSearch, upstreamTool, args, apiKey); handled {
+		return res, err
+	}
+
 	if g.cfg.LogSearchURL != "" {
 		rpcReq := JSONRPCRequest{
 			JSONRPC: "2.0",
@@ -567,10 +660,6 @@ func (g *gatewayImpl) callLogSearchMCP(ctx context.Context, teamID uint, upstrea
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/mcp", g.cfg.LogSearchURL), bytes.NewReader(bodyBytes))
 		if err == nil {
 			req.Header.Set("Content-Type", "application/json")
-			apiKey := g.cfg.LogSearchAgentKey
-			if apiKey == "" {
-				apiKey = "valid_agent_key"
-			}
 			req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 			req.Header.Set("X-Opsway-Tenant-ID", fmt.Sprintf("team_%d", teamID))
 
@@ -743,6 +832,10 @@ func (g *gatewayImpl) callPantomathMCP(ctx context.Context, teamID uint, toolNam
 	}
 	tenantID := fmt.Sprintf("team_%d", teamID)
 	forwardArgs["tenant"] = tenantID
+
+	if res, handled, err := g.tryBYOCMCP(ctx, teamID, entities.ProductPantomath, toolName, forwardArgs, g.cfg.LogSearchAgentKey); handled {
+		return res, err
+	}
 
 	if g.cfg.PantomathURL != "" {
 		rpcReq := JSONRPCRequest{

@@ -3,6 +3,7 @@ package rest
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
@@ -111,8 +112,13 @@ func NewServer(
 		}),
 		middleware.BodyLimit("2M"),
 		middleware.GzipWithConfig(middleware.GzipConfig{
-			Level:   conf.GZIPCompressionLevel,
-			Skipper: middleware.DefaultGzipConfig.Skipper,
+			Level: conf.GZIPCompressionLevel,
+			Skipper: func(c echo.Context) bool {
+				if strings.EqualFold(c.Request().Header.Get("Upgrade"), "websocket") {
+					return true
+				}
+				return middleware.DefaultGzipConfig.Skipper(c)
+			},
 		}),
 	)
 

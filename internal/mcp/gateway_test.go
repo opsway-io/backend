@@ -7,6 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/opsway-io/backend/internal/dataplane"
+	"github.com/opsway-io/backend/internal/entities"
 )
 
 func TestCallPantomathMCP_StreamableHTTPSSE(t *testing.T) {
@@ -170,5 +173,68 @@ func TestCallMonitoringMCP_FallsBackToLocalOnFailure(t *testing.T) {
 	}
 	if res == nil || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "active_incidents") {
 		t.Fatalf("expected local monolith fallback payload, got %+v", res)
+	}
+}
+
+type stubDataPlaneRouter struct {
+	enabled  bool
+	resp     *dataplane.ProxiedResponse
+	proxyErr error
+	called   bool
+	lastPath string
+}
+
+func (s *stubDataPlaneRouter) IsBYOCEnabled(_ context.Context, _ uint, _ entities.ProductSlug) (bool, error) {
+	return s.enabled, nil
+}
+
+func (s *stubDataPlaneRouter) ProxyHTTP(_ context.Context, _ uint, _ entities.ProductSlug, _ string, path string, _ string, _ http.Header, _ []byte) (*dataplane.ProxiedResponse, error) {
+	s.called = true
+	s.lastPath = path
+	return s.resp, s.proxyErr
+}
+
+func TestCallLogSearchMCP_RoutesThroughBYOCTunnel(t *testing.T) {
+	gw := NewGateway(GatewayConfig{
+		LogSearchURL:      "http://should-not-be-called.invalid",
+		LogSearchAgentKey: "agent-key",
+	}, nil, nil, nil, nil, nil)
+
+	rpcResp, _ := json.Marshal(map[string]interface{}{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"result": map[string]interface{}{
+			"content": []map[string]string{{"type": "text", "text": "byoc-log-search-result"}},
+		},
+	})
+	router := &stubDataPlaneRouter{
+		enabled: true,
+		resp: &dataplane.ProxiedResponse{
+			Status: http.StatusOK,
+			Body:   rpcResp,
+		},
+	}
+	gw.SetDataPlaneRouter(router)
+
+	res, err := gw.CallTool(context.Background(), 42, "logs.get_error_summary", map[string]interface{}{"service_name": "payments"})
+	if err != nil {
+		t.Fatalf("CallTool failed: %v", err)
+	}
+	if !router.called || router.lastPath != "/mcp" {
+		t.Fatalf("expected BYOC router to be called with /mcp, got called=%v path=%q", router.called, router.lastPath)
+	}
+	if res == nil || len(res.Content) == 0 || res.Content[0].Text != "byoc-log-search-result" {
+		t.Fatalf("unexpected BYOC MCP result: %+v", res)
+	}
+
+	// Verify offline BYOC tunnel returns explicit error rather than silently returning SaaS fallback
+	router.resp = nil
+	router.proxyErr = dataplane.ErrTunnelNotConnected
+	resOffline, err := gw.CallTool(context.Background(), 42, "logs.get_error_summary", map[string]interface{}{"service_name": "payments"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resOffline == nil || !resOffline.IsError || !strings.Contains(resOffline.Content[0].Text, "byoc_tunnel_offline") {
+		t.Fatalf("expected explicit byoc_tunnel_offline error result, got %+v", resOffline)
 	}
 }

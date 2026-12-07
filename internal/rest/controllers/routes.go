@@ -11,6 +11,7 @@ import (
 	"github.com/opsway-io/backend/internal/catalog"
 	"github.com/opsway-io/backend/internal/changelog"
 	"github.com/opsway-io/backend/internal/check"
+	"github.com/opsway-io/backend/internal/dataplane"
 	"github.com/opsway-io/backend/internal/entitlement"
 	"github.com/opsway-io/backend/internal/entities"
 	"github.com/opsway-io/backend/internal/escalation"
@@ -31,6 +32,7 @@ import (
 	"github.com/opsway-io/backend/internal/rest/controllers/apikeys"
 	"github.com/opsway-io/backend/internal/rest/controllers/authentication"
 	"github.com/opsway-io/backend/internal/rest/controllers/changelogs"
+	"github.com/opsway-io/backend/internal/rest/controllers/dataplanes"
 	"github.com/opsway-io/backend/internal/rest/controllers/healthz"
 	heartbeatsController "github.com/opsway-io/backend/internal/rest/controllers/heartbeats"
 	"github.com/opsway-io/backend/internal/rest/controllers/incidents"
@@ -129,6 +131,8 @@ func Register(
 		incidentService,
 		logger,
 	)
+	dataPlaneService := dataplane.NewService(db, logger)
+	mcpGateway.SetDataPlaneRouter(dataPlaneService)
 	if agentLLMClient == nil {
 		agentLLMClient = llm.NewClient("", "", "")
 	}
@@ -213,6 +217,9 @@ func Register(
 	// Teams
 
 	teamsGroup := teams.Register(authRoot, logger, teamService, userService, billingService, escalationService, lifecyclePublisher)
+
+	// BYOC Data Planes & Outbound Reverse-Tunnel Relay Broker
+	dataplanes.Register(root, teamsGroup, logger.WithField("module", "dataplanes"), dataPlaneService, teamService)
 
 	// API Keys
 

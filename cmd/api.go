@@ -119,6 +119,7 @@ func runAPI(cmd *cobra.Command, args []string) {
 		entities.QuotaNotificationState{},
 		entities.PantomathProductLifecycle{},
 		entities.ProductFeatureFlag{},
+		entities.TeamDataPlane{},
 	)
 
 	platformBootSvc := platform.NewService(db, l.WithField("module", "platform"))
