@@ -867,15 +867,39 @@ func (s *ServiceImpl) ResetPeriodUsage(ctx context.Context, teamID uint, nextRes
 		}).Error
 }
 
+// ResetExpiredFreeUsage resets expired monthly usage counters across ALL products
+// and tiers (FREE, PRO, ENTERPRISE) and backfills any NULL usage_reset_at values
+// so no entitlement can remain permanently stuck at its quota cap.
 func (s *ServiceImpl) ResetExpiredFreeUsage(ctx context.Context) error {
 	if s.db == nil {
 		return nil
 	}
 	now := time.Now().UTC()
 	next := nextMonthReset(now)
+
+	// 1. Backfill any rows missing usage_reset_at (e.g. legacy SUITE/ENTERPRISE rows).
+	// If the row was last updated in a previous UTC month, reset its usage counter too.
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	if err := s.db.WithContext(ctx).
+		Model(&entities.TeamEntitlement{}).
+		Where("usage_reset_at IS NULL AND updated_at < ?", monthStart).
+		Updates(map[string]any{
+			"current_usage":  0,
+			"usage_reset_at": next,
+		}).Error; err != nil {
+		return err
+	}
+	if err := s.db.WithContext(ctx).
+		Model(&entities.TeamEntitlement{}).
+		Where("usage_reset_at IS NULL").
+		Update("usage_reset_at", next).Error; err != nil {
+		return err
+	}
+
+	// 2. Reset all expired entitlements across every product and tier.
 	return s.db.WithContext(ctx).
 		Model(&entities.TeamEntitlement{}).
-		Where("tier = ? AND usage_reset_at IS NOT NULL AND usage_reset_at <= ?", entities.EntitlementTierFree, now).
+		Where("usage_reset_at <= ?", now).
 		Updates(map[string]any{
 			"current_usage":  0,
 			"usage_reset_at": next,

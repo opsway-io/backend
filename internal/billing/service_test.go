@@ -164,3 +164,63 @@ func TestResetPeriodUsageAndSetProductEnabled(t *testing.T) {
 	assert.False(t, updated.Enabled)
 	assert.Equal(t, entities.EntitlementTierFree, updated.Tier)
 }
+
+func TestResetExpiredUsageAcrossAllTiersAndProducts(t *testing.T) {
+	db := setupBillingTestDB(t)
+	team := entities.Team{Name: "enterprise-co", PaymentPlan: entities.PaymentPlanEnterprise}
+	require.NoError(t, db.Create(&team).Error)
+
+	svc := NewService(Config{}, db)
+	_, err := svc.GetEntitlements(context.Background(), team.ID)
+	require.NoError(t, err)
+
+	pastReset := time.Now().UTC().Add(-24 * time.Hour)
+	futureReset := time.Now().UTC().Add(10 * 24 * time.Hour)
+	prevMonth := time.Date(time.Now().UTC().Year(), time.Now().UTC().Month()-1, 15, 0, 0, 0, 0, time.UTC)
+
+	// 1. Expired ENTERPRISE managed_agent row -> must reset to 0 and advance usage_reset_at
+	require.NoError(t, db.Model(&entities.TeamEntitlement{}).
+		Where("team_id = ? AND product = ?", team.ID, entities.ProductManagedAgent).
+		Updates(map[string]any{
+			"tier":           entities.EntitlementTierEnterprise,
+			"current_usage":  500,
+			"usage_reset_at": pastReset,
+		}).Error)
+
+	// 2. NULL usage_reset_at row last updated in previous month -> must reset to 0 and backfill usage_reset_at
+	require.NoError(t, db.Model(&entities.TeamEntitlement{}).
+		Where("team_id = ? AND product = ?", team.ID, entities.ProductMonitoring).
+		Updates(map[string]any{
+			"tier":           entities.EntitlementTierPro,
+			"current_usage":  42,
+			"usage_reset_at": nil,
+			"updated_at":     prevMonth,
+		}).Error)
+
+	// 3. Active (non-expired) row -> must NOT be reset
+	require.NoError(t, db.Model(&entities.TeamEntitlement{}).
+		Where("team_id = ? AND product = ?", team.ID, entities.ProductLogSearch).
+		Updates(map[string]any{
+			"tier":           entities.EntitlementTierPro,
+			"current_usage":  7,
+			"usage_reset_at": futureReset,
+		}).Error)
+
+	require.NoError(t, svc.ResetExpiredFreeUsage(context.Background()))
+
+	agentEnt, err := svc.GetEntitlement(context.Background(), team.ID, entities.ProductManagedAgent)
+	require.NoError(t, err)
+	assert.Equal(t, 0, agentEnt.CurrentUsage)
+	require.NotNil(t, agentEnt.UsageResetAt)
+	assert.True(t, agentEnt.UsageResetAt.After(time.Now().UTC()))
+
+	monEnt, err := svc.GetEntitlement(context.Background(), team.ID, entities.ProductMonitoring)
+	require.NoError(t, err)
+	assert.Equal(t, 0, monEnt.CurrentUsage)
+	require.NotNil(t, monEnt.UsageResetAt)
+	assert.True(t, monEnt.UsageResetAt.After(time.Now().UTC()))
+
+	logEnt, err := svc.GetEntitlement(context.Background(), team.ID, entities.ProductLogSearch)
+	require.NoError(t, err)
+	assert.Equal(t, 7, logEnt.CurrentUsage)
+}

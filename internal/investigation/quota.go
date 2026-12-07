@@ -67,9 +67,20 @@ func (s *serviceImpl) reserveManagedQuotaOrFallback(
 
 	// 3. Atomic monthly run quota check & increment (prevents concurrent race past limit)
 	entitlements, _ := s.GetEntitlements(ctx, teamID)
+	now := time.Now().UTC()
+	nextReset := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC)
 	for _, ent := range entitlements {
 		if ent.Product != entities.ProductManagedAgent {
 			continue
+		}
+		// Lazily roll over expired monthly usage before enforcing the cap.
+		if ent.UsageResetAt != nil && !ent.UsageResetAt.After(now) {
+			_ = s.db.WithContext(ctx).Model(&entities.TeamEntitlement{}).
+				Where("id = ? AND usage_reset_at <= ?", ent.ID, now).
+				Updates(map[string]any{
+					"current_usage":  0,
+					"usage_reset_at": nextReset,
+				}).Error
 		}
 		q := s.db.WithContext(ctx).Model(&entities.TeamEntitlement{}).Where("id = ?", ent.ID)
 		if ent.MonthlyQuota != -1 && !allowPaidOverage {

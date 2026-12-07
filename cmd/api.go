@@ -260,8 +260,9 @@ func runAPI(cmd *cobra.Command, args []string) {
 	// Normalize legacy "TEAM" payment plan rows to canonical "PRO"
 	_ = db.Model(&entities.Team{}).Where("payment_plan = ?", entities.PaymentPlanTeam).Update("payment_plan", entities.PaymentPlanPro).Error
 
-	// Periodically reset expired free-tier monthly usage counters
+	// Periodically reset expired monthly usage counters across all products and tiers
 	go func() {
+		_ = billingService.ResetExpiredFreeUsage(context.Background())
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
 		for range ticker.C {
