@@ -38,7 +38,9 @@ func Register(
 	cg.GET("/:heartbeatId", AuthHandler(h.GetHeartbeat))
 	cg.PUT("/:heartbeatId", AuthHandler(h.PutHeartbeat))
 	cg.DELETE("/:heartbeatId", AuthHandler(h.DeleteHeartbeat))
-	cg.POST("/:heartbeatId/ping", AuthHandler(h.PingHeartbeat))
+	// Heartbeat ping endpoints are intentionally unauthenticated for cron/worker callbacks.
+	cg.POST("/:heartbeatId/ping", h.PingHeartbeat)
+	cg.GET("/:heartbeatId/ping", h.PingHeartbeat)
 }
 
 type GetHeartbeatsRequest struct {
@@ -179,16 +181,19 @@ type PingHeartbeatRequest struct {
 	HeartbeatID uint `param:"heartbeatId" validate:"required,numeric,gte=0"`
 }
 
-func (h *Handlers) PingHeartbeat(c handlers.AuthenticatedContext) error {
+func (h *Handlers) PingHeartbeat(c echo.Context) error {
 	req, err := helpers.Bind[PingHeartbeatRequest](c)
 	if err != nil {
-		c.Log.WithError(err).Debug("failed to bind PingHeartbeatRequest")
 		return echo.ErrBadRequest
+	}
+
+	// Verify the heartbeat belongs to the specified team before recording a ping.
+	if _, err := h.HeartbeatService.GetByIDAndTeamID(c.Request().Context(), req.TeamID, req.HeartbeatID); err != nil {
+		return echo.ErrNotFound
 	}
 
 	err = h.HeartbeatService.Ping(c.Request().Context(), req.HeartbeatID)
 	if err != nil {
-		c.Log.WithError(err).Error("failed to ping heartbeat")
 		return echo.ErrInternalServerError
 	}
 
