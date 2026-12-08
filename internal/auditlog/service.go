@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/labstack/echo/v4"
+	"github.com/opsway-io/backend/internal/authentication"
 	"github.com/opsway-io/backend/internal/entities"
 	"gorm.io/gorm"
 )
@@ -72,17 +73,25 @@ func (s *Service) Middleware() echo.MiddlewareFunc {
 			}
 
 			var userID *uint
-			if rawUID := c.Get("userId"); rawUID != nil {
-				switch v := rawUID.(type) {
-				case uint:
-					if v > 0 {
-						u := v
-						userID = &u
-					}
-				case int:
-					if v > 0 {
-						u := uint(v)
-						userID = &u
+			if claims, ok := c.Get("jwt_claims").(*authentication.AccessClaims); ok && claims != nil {
+				if parsedUID, uidErr := strconv.ParseUint(strings.TrimSpace(claims.Subject), 10, 64); uidErr == nil && parsedUID > 0 {
+					u := uint(parsedUID)
+					userID = &u
+				}
+			}
+			if userID == nil {
+				if rawUID := c.Get("userId"); rawUID != nil {
+					switch v := rawUID.(type) {
+					case uint:
+						if v > 0 {
+							u := v
+							userID = &u
+						}
+					case int:
+						if v > 0 {
+							u := uint(v)
+							userID = &u
+						}
 					}
 				}
 			}
@@ -109,7 +118,7 @@ func (s *Service) Middleware() echo.MiddlewareFunc {
 
 func deriveResource(path string) string {
 	switch {
-	case strings.Contains(path, "api-keys"):
+	case strings.Contains(path, "api-keys") || strings.Contains(path, "apikeys"):
 		return "api_key"
 	case strings.Contains(path, "billing") || strings.Contains(path, "checkout") || strings.Contains(path, "overage"):
 		return "billing"

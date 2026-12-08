@@ -104,6 +104,8 @@ func Register(
 
 	AuthGuard := middleware.AuthGuardFactory(logger, authenticationService)
 
+	auditLogService := auditlog.NewService(db)
+
 	root := e.Group(
 		"/v1",
 	)
@@ -111,6 +113,7 @@ func Register(
 	authRoot := root.Group(
 		"",
 		AuthGuard(),
+		auditLogService.Middleware(),
 	)
 
 	if mcpGatewayCfg.LogSearchURL == "" {
@@ -217,8 +220,6 @@ func Register(
 	// Teams
 
 	teamsGroup := teams.Register(authRoot, logger, teamService, userService, billingService, escalationService, lifecyclePublisher)
-	auditLogService := auditlog.NewService(db)
-	teamsGroup.Use(auditLogService.Middleware())
 	teamsGroup.GET("/audit-logs", func(c echo.Context) error {
 		teamID, err := strconv.ParseUint(c.Param("teamId"), 10, 64)
 		if err != nil || teamID == 0 {
