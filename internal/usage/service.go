@@ -489,9 +489,9 @@ func (s *serviceImpl) fetchLogSearchUsageForTenant(
 	if err != nil {
 		return nil, err
 	}
-	apiKey := s.logSearchAgentKey
+	apiKey := strings.TrimSpace(s.logSearchAgentKey)
 	if apiKey == "" {
-		apiKey = "valid_agent_key"
+		return nil, fmt.Errorf("log-search agent API key is not configured")
 	}
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	if tenantHeader != "" {
