@@ -30,8 +30,8 @@ import (
 
 const (
 	maxAgentIterations    = 8
-	maxToolOutputForLLM   = 1400
-	maxStepOutputSummary  = 1200
+	maxToolOutputForLLM   = 2600
+	maxStepOutputSummary  = 1800
 	queueWaitTimeout      = 10 * time.Minute
 	investigationTimeout  = 4 * time.Minute
 )
@@ -993,9 +993,11 @@ func (s *serviceImpl) executeManagedAgentFlow(
 		}
 	}
 	calledLogSearch := false
+	inspectedActualLogs := false
 	nudgedLogSearch := false
 	calledPantomath := false
 	nudgedPantomath := false
+	calledListActiveIncidents := false
 
 	temp := 0.1
 	for iter := 0; iter < maxAgentIterations; iter++ {
@@ -1020,6 +1022,14 @@ func (s *serviceImpl) executeManagedAgentFlow(
 		assistantMsg := resp.Choices[0].Message
 
 		if len(assistantMsg.ToolCalls) == 0 {
+			if hasLogSearchTool && (!calledLogSearch || !inspectedActualLogs) && !nudgedLogSearch && iter < maxAgentIterations-1 {
+				nudgedLogSearch = true
+				messages = append(messages, assistantMsg, llm.Message{
+					Role:    "user",
+					Content: fmt.Sprintf("Before finalizing your diagnosis, you MUST inspect actual error log lines for service `%s` using logs.tail_recent_logs (with log_level=\"ERROR\") or logs.semantic_search so your root cause quotes real error messages rather than guessing.", inv.ServiceName),
+				})
+				continue
+			}
 			if hasPantomathTool && !calledPantomath && !nudgedPantomath && iter < maxAgentIterations-2 {
 				nudgedPantomath = true
 				targetHint := inv.ServiceName
@@ -1028,15 +1038,7 @@ func (s *serviceImpl) executeManagedAgentFlow(
 				}
 				messages = append(messages, assistantMsg, llm.Message{
 					Role:    "user",
-					Content: fmt.Sprintf("Before finalizing, call pantomath.ask_codebase with a descriptive multi-word query (for example: \"%s kubernetes deployment pods and backend dependencies\") so you can identify all candidate services and workloads to inspect for logs.", targetHint),
-				})
-				continue
-			}
-			if hasLogSearchTool && !calledLogSearch && !nudgedLogSearch && iter < maxAgentIterations-1 {
-				nudgedLogSearch = true
-				messages = append(messages, assistantMsg, llm.Message{
-					Role:    "user",
-					Content: fmt.Sprintf("Before finalizing your diagnosis, you MUST check application logs using logs.get_error_summary (and logs.semantic_search if errors exist) for service `%s` and any relevant backing services discovered from Pantomath.", inv.ServiceName),
+					Content: fmt.Sprintf("Before finalizing, call pantomath.ask_codebase with a descriptive multi-word query (for example: \"%s kubernetes deployment pods and backend dependencies\") grounded in the concrete errors you observed.", targetHint),
 				})
 				continue
 			}
@@ -1053,9 +1055,21 @@ func (s *serviceImpl) executeManagedAgentFlow(
 			if strings.HasPrefix(tc.Function.Name, "pantomath.") {
 				calledPantomath = true
 			}
+			if tc.Function.Name == "monitoring.list_active_incidents" {
+				calledListActiveIncidents = true
+			}
 			toolStart := time.Now()
 			argsMap := parseToolArguments(tc.Function.Arguments)
-			toolRes, callErr := s.invokeAgentTool(ctx, inv.TeamID, tc.Function.Name, argsMap, externalTools)
+
+			var toolRes *mcp.ToolCallResult
+			var callErr error
+			if tc.Function.Name == "monitoring.get_incident_details" && inv.IncidentID == nil && !calledListActiveIncidents {
+				callErr = errors.New("no incident_id was provided in trigger context and monitoring.list_active_incidents has not been called; do not invent placeholder incident IDs")
+			} else if tc.Function.Name == "monitoring.get_monitor_check_timings" && inv.MonitorID == nil && !calledListActiveIncidents {
+				callErr = errors.New("no monitor_id was provided in trigger context and monitoring.list_active_incidents has not been called; do not invent placeholder monitor IDs")
+			} else {
+				toolRes, callErr = s.invokeAgentTool(ctx, inv.TeamID, tc.Function.Name, argsMap, externalTools)
+			}
 
 			toolText := extractFirstText(toolRes)
 			stepStatus := "COMPLETED"
@@ -1067,6 +1081,18 @@ func (s *serviceImpl) executeManagedAgentFlow(
 			}
 			if strings.TrimSpace(toolText) == "" {
 				toolText = "(empty tool response)"
+			}
+
+			// Track whether actual error log messages were inspected (not just aggregate counts).
+			if stepStatus == "COMPLETED" {
+				switch tc.Function.Name {
+				case "logs.tail_recent_logs", "logs.semantic_search", "logs.search_logs", "logs.get_log_context":
+					inspectedActualLogs = true
+				case "logs.get_error_summary":
+					if strings.Contains(toolText, `"sample_message"`) {
+						inspectedActualLogs = true
+					}
+				}
 			}
 
 			// Extract real correlated log entries from log-search MCP tool outputs.
@@ -1166,8 +1192,9 @@ func (s *serviceImpl) executeManagedAgentFlow(
 	}
 
 	createdActions := make([]entities.RemediationAction, 0, len(synthesis.RemediationActions)+2)
-	for _, prop := range synthesis.RemediationActions {
-		if strings.TrimSpace(prop.Title) == "" {
+	for _, rawProp := range synthesis.RemediationActions {
+		prop, ok := sanitizeRemediationProposal(rawProp)
+		if !ok {
 			continue
 		}
 		targetSvc := strings.TrimSpace(prop.TargetService)
@@ -1274,23 +1301,28 @@ func buildAgentSystemPrompt() string {
 	return `You are Opsway's Autonomous SRE Agent. Investigate the production incident using the available MCP tools and return a grounded, factual Root Cause Analysis.
 
 Rules:
-1. Never invent log lines, SQL errors, Kubernetes deployments, or metrics that were not returned by a tool.
-2. Follow this investigation workflow before finalizing:
-   a) Inspect monitoring incident/probe timings (monitoring.get_incident_details / monitoring.get_monitor_check_timings).
-   b) Query pantomath.ask_codebase with a descriptive multi-word query (including the service name, target URL/path, and "kubernetes deployment dependencies" — never a single word like "api") to map the failing monitor to its owning Kubernetes namespaces, deployments, pods, and upstream/downstream dependencies so you know where to look for logs.
-   c) Correlate application logs via log-search (logs.list_services if exact service labels are unclear, logs.get_error_summary, and logs.semantic_search / logs.get_log_context if errors are found) across both the primary service and any suspect backing services discovered by Pantomath.
-3. When you have enough evidence, stop calling tools and respond ONLY with a valid JSON object matching this exact schema:
+1. Never invent log lines, SQL errors, Kubernetes deployments, file changes, or metrics that were not returned by a tool.
+2. NEVER invent placeholder IDs (such as 12345 or 54321). Only call monitoring.get_incident_details or monitoring.get_monitor_check_timings if an exact numeric Incident ID or Monitor ID was explicitly provided in the prompt or returned by monitoring.list_active_incidents.
+3. Follow this investigation workflow before finalizing:
+   a) If an Incident ID or Monitor ID is provided, inspect monitoring.get_incident_details / monitoring.get_monitor_check_timings first.
+   b) Inspect ACTUAL error log messages via log-search (logs.get_error_summary AND logs.tail_recent_logs with log_level="ERROR" or logs.semantic_search) so you read the real failing log lines, pod/component names, and error strings — never diagnose from error counts alone.
+   c) Query pantomath.ask_codebase using the concrete error strings, failing component, and "kubernetes deployment manifests" (never vague words like "error_count_threshold"). Verify whether each returned file actually owns the failing service rather than merely being a client of that service (e.g., a client repository connecting to Milvus is NOT the Milvus server).
+4. Remediation discipline:
+   - Only include entries in "remediationActions" when you have a concrete, executable command (e.g., a real kubectl command) or an actual grounded config/code patch supported by tool evidence.
+   - NEVER write vague prose bullet points inside "diffOrCommand" (e.g., "- Add a field...", "- Adjust the schema...").
+   - If the root cause is inconclusive, external, or already self-recovered, return "remediationActions": [] and clearly state what evidence is still needed.
+5. When you have enough evidence, stop calling tools and respond ONLY with a valid JSON object matching this exact schema:
 {
-  "rootCauseSummary": "Concise 2-3 sentence root cause grounded in tool outputs.",
-  "detailedDiagnosis": "Markdown breakdown citing exact tool findings (probe latencies/status codes, log signatures, or codebase references).",
+  "rootCauseSummary": "Concise 2-3 sentence root cause grounded in exact observed tool outputs.",
+  "detailedDiagnosis": "Markdown breakdown citing exact error messages, probe latencies/status codes, or verified manifests/code references.",
   "confidenceScore": 0.85,
   "remediationActions": [
     {
-      "title": "Short action title",
-      "description": "What this fixes and why",
+      "title": "Short concrete action title",
+      "description": "What this fixes and why, referencing observed error evidence",
       "actionType": "CLI_COMMAND | K8S_ROLLOUT_RESTART | WEBHOOK_CALL | GITHUB_PR",
       "targetService": "service-name",
-      "diffOrCommand": "Exact command or patch snippet",
+      "diffOrCommand": "Exact command or real unified diff snippet",
       "payloadJson": "{}"
     }
   ]
@@ -1508,7 +1540,7 @@ func (s *serviceImpl) extractCorrelatedLogs(toolText string, serviceName string)
 	}
 
 	var rawLogs []interface{}
-	for _, key := range []string{"logs", "results", "matches", "entries"} {
+	for _, key := range []string{"logs", "results", "matches", "entries", "top_error_patterns"} {
 		if arr, ok := parsed[key].([]interface{}); ok && len(arr) > 0 {
 			rawLogs = arr
 			break
@@ -1532,17 +1564,30 @@ func (s *serviceImpl) extractCorrelatedLogs(toolText string, serviceName string)
 		if !ok {
 			continue
 		}
-		msg := firstNonEmptyString(m, "message", "body", "log", "text")
+		// Unwrap nested `log` object from logs.semantic_search ScoredLogEntry
+		if nested, ok := m["log"].(map[string]interface{}); ok {
+			m = nested
+		}
+		msg := firstNonEmptyString(m, "message", "sample_message", "body", "log", "text")
 		if msg == "" {
 			continue
 		}
 		svc := firstNonEmptyString(m, "service_name", "serviceName", "service")
 		if svc == "" {
+			if svcs, ok := m["services"].([]interface{}); ok && len(svcs) > 0 {
+				svc = strings.TrimSpace(fmt.Sprintf("%v", svcs[0]))
+			}
+		}
+		if svc == "" {
 			svc = serviceName
 		}
 		level := firstNonEmptyString(m, "log_level", "logLevel", "level", "severity")
 		if level == "" {
-			level = "INFO"
+			if _, isPattern := m["sample_message"]; isPattern {
+				level = "ERROR"
+			} else {
+				level = "INFO"
+			}
 		}
 		ts := firstNonEmptyString(m, "timestamp", "time", "created_at")
 		if ts == "" {
@@ -1923,6 +1968,55 @@ func parseSynthesisResult(raw string, serviceName string) agentSynthesisResult {
 		DetailedDiagnosis: summary,
 		ConfidenceScore:   0.65,
 	}
+}
+
+var proseBulletPrefixRe = regexp.MustCompile(`(?i)^[-*+]\s+(add|adjust|review|update|fix|optimize|ensure|check|investigate|modify|change|increase|decrease|verify|configure|handle|improve)\b`)
+
+// isPlaceholderDiff detects hallucinated "diff" blocks composed solely of vague prose
+// bullet points (e.g. "- Add a field to handle high error counts.") rather than real
+// commands, URLs, code, or unified diffs.
+func isPlaceholderDiff(diff string) bool {
+	trimmed := strings.TrimSpace(diff)
+	if trimmed == "" {
+		return false
+	}
+	if strings.Contains(trimmed, "@@") || strings.Contains(trimmed, "+++ ") || strings.Contains(trimmed, "--- ") {
+		return false
+	}
+	lines := strings.Split(trimmed, "\n")
+	nonEmpty := 0
+	proseBullets := 0
+	for _, line := range lines {
+		l := strings.TrimSpace(line)
+		if l == "" || strings.HasPrefix(l, "```") {
+			continue
+		}
+		nonEmpty++
+		if proseBulletPrefixRe.MatchString(l) && !strings.ContainsAny(l, "={};()[]/$") {
+			proseBullets++
+		}
+	}
+	return nonEmpty > 0 && proseBullets == nonEmpty
+}
+
+func sanitizeRemediationProposal(prop agentRemediationProposal) (agentRemediationProposal, bool) {
+	prop.Title = strings.TrimSpace(prop.Title)
+	if prop.Title == "" {
+		return prop, false
+	}
+	prop.Description = strings.TrimSpace(prop.Description)
+	prop.DiffOrCommand = strings.TrimSpace(prop.DiffOrCommand)
+	prop.PayloadJSON = strings.TrimSpace(prop.PayloadJSON)
+
+	if isPlaceholderDiff(prop.DiffOrCommand) {
+		// Drop actions whose only content is a hallucinated prose diff with no executable payload
+		hasTargetURL := strings.Contains(prop.PayloadJSON, "target_url") || strings.Contains(prop.PayloadJSON, "targetUrl") || strings.Contains(prop.PayloadJSON, "playbook_id")
+		if !hasTargetURL {
+			return prop, false
+		}
+		prop.DiffOrCommand = ""
+	}
+	return prop, true
 }
 
 func parseToolArguments(raw string) map[string]interface{} {

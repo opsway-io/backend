@@ -213,3 +213,82 @@ func TestPublishActionRequiredNotification(t *testing.T) {
 	require.Len(t, emitted.Actions, 1)
 	assert.Equal(t, "Restart billing-api", emitted.Actions[0].Title)
 }
+
+func TestSanitizeRemediationProposal_RejectsHallucinatedProseDiff(t *testing.T) {
+	// Exact hallucinated proposal from Investigation #749
+	bogus := agentRemediationProposal{
+		Title:         "Review and Optimize Schema Definition",
+		Description:   "The schema definition in schema.rs needs to be optimized to handle high error counts.",
+		ActionType:    "GITHUB_PR",
+		TargetService: "milvus",
+		DiffOrCommand: "- Add a field to handle high error counts.\n- Adjust the schema to better handle error rates.",
+		PayloadJSON:   "{}",
+	}
+	_, ok := sanitizeRemediationProposal(bogus)
+	assert.False(t, ok, "placeholder prose diff without executable target should be rejected")
+
+	// Real kubectl command must be preserved
+	realCmd := agentRemediationProposal{
+		Title:         "Restart milvus-proxy",
+		Description:   "Reset expired etcd session lease",
+		ActionType:    "CLI_COMMAND",
+		TargetService: "milvus",
+		DiffOrCommand: "kubectl rollout restart deployment/milvus-milvus-proxy -n milvus",
+		PayloadJSON:   "{}",
+	}
+	cleaned, ok := sanitizeRemediationProposal(realCmd)
+	require.True(t, ok)
+	assert.Equal(t, realCmd.DiffOrCommand, cleaned.DiffOrCommand)
+
+	// Real unified diff must be preserved
+	realDiff := agentRemediationProposal{
+		Title:         "Increase Milvus etcd session TTL",
+		Description:   "Prevent lease expiry during disk stalls",
+		ActionType:    "GITHUB_PR",
+		TargetService: "milvus",
+		DiffOrCommand: "--- a/cluster/platform/milvus/milvus.yaml\n+++ b/cluster/platform/milvus/milvus.yaml\n@@ -22,2 +22,6 @@\n+    common:\n+      session:\n+        ttl: 60",
+		PayloadJSON:   "{}",
+	}
+	cleanedDiff, ok := sanitizeRemediationProposal(realDiff)
+	require.True(t, ok)
+	assert.Contains(t, cleanedDiff.DiffOrCommand, "ttl: 60")
+}
+
+func TestExtractCorrelatedLogs_TopErrorPatternsAndSemanticResults(t *testing.T) {
+	svc := &serviceImpl{logSearchPublicURL: "https://logs.opsway.eu"}
+
+	summaryPayload := `{
+		"error_count": 1428,
+		"top_error_patterns": [
+			{
+				"count": 120,
+				"signature": "confirm the lease is expired",
+				"sample_message": "[ERROR] [sessionutil/session_util.go:662] confirm the lease is expired",
+				"services": ["milvus"]
+			}
+		]
+	}`
+	entries := svc.extractCorrelatedLogs(summaryPayload, "milvus")
+	require.Len(t, entries, 1)
+	assert.Equal(t, "ERROR", entries[0].LogLevel)
+	assert.Equal(t, "milvus", entries[0].ServiceName)
+	assert.Contains(t, entries[0].Message, "confirm the lease is expired")
+
+	semanticPayload := `{
+		"results": [
+			{
+				"score": 0.91,
+				"log": {
+					"timestamp": "2026-12-08T12:45:01Z",
+					"service_name": "milvus",
+					"log_level": "ERROR",
+					"message": "rpc error: code = DeadlineExceeded"
+				}
+			}
+		]
+	}`
+	semEntries := svc.extractCorrelatedLogs(semanticPayload, "milvus")
+	require.Len(t, semEntries, 1)
+	assert.Equal(t, "ERROR", semEntries[0].LogLevel)
+	assert.Contains(t, semEntries[0].Message, "DeadlineExceeded")
+}
