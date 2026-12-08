@@ -54,9 +54,6 @@ func Register(
 	productGuard func(entities.ProductSlug) func(echo.HandlerFunc) echo.HandlerFunc,
 	sessionMiddlewares ...echo.MiddlewareFunc,
 ) {
-	if internalAgentKey == "" {
-		internalAgentKey = "valid_agent_key"
-	}
 	if pantomathURL == "" {
 		pantomathURL = "http://pantomath.pantomath.svc.cluster.local:8000"
 	}
@@ -158,6 +155,7 @@ func Register(
 	root.POST("/internal/usage/ingest", h.PostInternalUsageIngest)
 	root.POST("/internal/notifications/dispatch", h.PostInternalNotificationsDispatch)
 	root.GET("/internal/teams/:teamId/members", h.GetInternalTeamMembers)
+	root.GET("/internal/teams/:teamId/integrations", h.GetInternalTeamIntegrations)
 
 	// Incident Investigations & Remediation Actions
 	teamGroup.GET("/investigations", AuthHandler(h.GetTeamInvestigations), agentMW...)

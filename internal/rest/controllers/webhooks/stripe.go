@@ -87,6 +87,9 @@ func (h *Handlers) handleWebhook(c hs.StripeContext) error {
 		if h.UsageGuard != nil {
 			_ = h.UsageGuard.SyncPlanEntitlements(ctx, customerTeam)
 		}
+		if h.LifecyclePublisher != nil {
+			_ = h.LifecyclePublisher.PublishEntitlementChanged(ctx, customerTeam.ID, "", string(customerTeam.PaymentPlan), true)
+		}
 
 	case "customer.subscription.created", "customer.subscription.updated":
 		var sub stripe.Subscription
@@ -114,6 +117,9 @@ func (h *Handlers) handleWebhook(c hs.StripeContext) error {
 		}
 		if h.UsageGuard != nil {
 			_ = h.UsageGuard.SyncPlanEntitlements(ctx, team)
+		}
+		if h.LifecyclePublisher != nil {
+			_ = h.LifecyclePublisher.PublishEntitlementChanged(ctx, team.ID, "", string(team.PaymentPlan), true)
 		}
 
 	case "customer.subscription.deleted":
@@ -159,6 +165,9 @@ func (h *Handlers) handleWebhook(c hs.StripeContext) error {
 		if h.UsageGuard != nil {
 			_ = h.UsageGuard.SyncPlanEntitlements(ctx, team)
 		}
+		if h.LifecyclePublisher != nil {
+			_ = h.LifecyclePublisher.PublishEntitlementChanged(ctx, team.ID, "", string(team.PaymentPlan), true)
+		}
 
 	case "customer.deleted":
 		var customer stripe.Customer
@@ -183,6 +192,9 @@ func (h *Handlers) handleWebhook(c hs.StripeContext) error {
 		}
 		if h.UsageGuard != nil {
 			_ = h.UsageGuard.SyncPlanEntitlements(ctx, team)
+		}
+		if h.LifecyclePublisher != nil {
+			_ = h.LifecyclePublisher.PublishEntitlementChanged(ctx, team.ID, "", string(team.PaymentPlan), true)
 		}
 
 	case "invoice.paid":

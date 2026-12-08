@@ -3,9 +3,11 @@ package teams
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -229,10 +231,35 @@ func (h *Handlers) PostTestTeamIntegration(c hs.AuthenticatedContext) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "No integration target configured for this channel")
 	}
 	if req.Channel == "telegramChatId" || req.Channel == "telegram" {
+		botToken := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
+		if botToken == "" {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "Telegram bot token is not configured on this Hub server")
+		}
+		teamLabel := team.Name
+		if team.DisplayName != nil && *team.DisplayName != "" {
+			teamLabel = *team.DisplayName
+		}
+		tgBody, _ := json.Marshal(map[string]string{
+			"chat_id": target,
+			"text":    "[Opsway Test] Workspace Telegram integration verified for " + teamLabel + ".",
+		})
+		tgReq, reqErr := http.NewRequestWithContext(c.Request().Context(), http.MethodPost, "https://api.telegram.org/bot"+botToken+"/sendMessage", bytes.NewReader(tgBody))
+		if reqErr != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to build Telegram API request")
+		}
+		tgReq.Header.Set("Content-Type", "application/json")
+		tgResp, tgErr := (&http.Client{Timeout: 8 * time.Second}).Do(tgReq)
+		if tgErr != nil {
+			return echo.NewHTTPError(http.StatusBadGateway, "Telegram API request failed: "+tgErr.Error())
+		}
+		defer tgResp.Body.Close()
+		if tgResp.StatusCode >= 400 {
+			return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("Telegram rejected chat ID %s (HTTP %d)", target, tgResp.StatusCode))
+		}
 		return c.JSON(http.StatusOK, map[string]interface{}{
-			"status":  "verified",
+			"status":  "sent",
 			"channel": req.Channel,
-			"message": "Telegram Chat ID syntax verified (" + target + ").",
+			"message": "Test message delivered to Telegram chat " + target + ".",
 		})
 	}
 	if !isSafeWebhookTarget(target) {

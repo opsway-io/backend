@@ -492,14 +492,67 @@ func (g *gatewayImpl) CallTool(ctx context.Context, teamID uint, toolName string
 
 	case "monitoring.trigger_monitor_recheck":
 		monID := uint(getIntArg(args, "monitor_id", 0))
-		if monID == 0 || g.checkService == nil {
+		if monID == 0 {
 			return textResult(map[string]interface{}{
 				"monitor_id": monID,
 				"status":     "NO_DATA",
 				"verified":   false,
 				"checked_at": time.Now().UTC().Format(time.RFC3339),
-				"message":    "Monitor ID missing or check service unavailable; cannot verify probe state.",
-			}, false), nil
+				"message":    "Monitor ID missing; cannot verify probe state.",
+			}, true), nil
+		}
+		// Perform a live HTTP probe directly against the configured monitor target when available.
+		if g.monitorService != nil {
+			if mon, monErr := g.monitorService.GetMonitorAndSettingsByTeamIDAndID(ctx, teamID, monID); monErr == nil && mon != nil && len(mon.Steps) > 0 && strings.TrimSpace(mon.Steps[0].URL) != "" {
+				targetURL := strings.TrimSpace(mon.Steps[0].URL)
+				method := strings.ToUpper(strings.TrimSpace(string(mon.Steps[0].Method)))
+				if method == "" {
+					method = http.MethodGet
+				}
+				probeReq, reqErr := http.NewRequestWithContext(ctx, method, targetURL, nil)
+				if reqErr == nil {
+					start := time.Now()
+					liveResp, probeErr := g.httpClient.Do(probeReq)
+					elapsedMs := time.Since(start).Milliseconds()
+					if probeErr != nil {
+						return textResult(map[string]interface{}{
+							"monitor_id": monID,
+							"status":     "UNHEALTHY",
+							"verified":   false,
+							"live_probe": true,
+							"total_ms":   elapsedMs,
+							"checked_at": time.Now().UTC().Format(time.RFC3339),
+							"error":      probeErr.Error(),
+							"message":    fmt.Sprintf("Live recheck failed against %s after %dms: %v", targetURL, elapsedMs, probeErr),
+						}, false), nil
+					}
+					defer liveResp.Body.Close()
+					healthy := liveResp.StatusCode >= 200 && liveResp.StatusCode < 400
+					statusLabel := "UNHEALTHY"
+					if healthy {
+						statusLabel = "HEALTHY"
+					}
+					return textResult(map[string]interface{}{
+						"monitor_id":  monID,
+						"status":      statusLabel,
+						"verified":    healthy,
+						"live_probe":  true,
+						"status_code": liveResp.StatusCode,
+						"total_ms":    elapsedMs,
+						"checked_at":  time.Now().UTC().Format(time.RFC3339),
+						"message":     fmt.Sprintf("Live recheck against %s returned HTTP %d (%dms).", targetURL, liveResp.StatusCode, elapsedMs),
+					}, false), nil
+				}
+			}
+		}
+		if g.checkService == nil {
+			return textResult(map[string]interface{}{
+				"monitor_id": monID,
+				"status":     "NO_DATA",
+				"verified":   false,
+				"checked_at": time.Now().UTC().Format(time.RFC3339),
+				"message":    "Check service unavailable; cannot verify probe state.",
+			}, true), nil
 		}
 		offset := 0
 		limit := 3
@@ -523,6 +576,7 @@ func (g *gatewayImpl) CallTool(ctx context.Context, teamID uint, toolName string
 			"monitor_id":  monID,
 			"status":      statusLabel,
 			"verified":    healthy,
+			"live_probe":  false,
 			"status_code": latest.StatusCode,
 			"total_ms":    latest.Timing.Total.Milliseconds(),
 			"location":    latest.Location,
@@ -638,141 +692,84 @@ func (g *gatewayImpl) callMonitoringMCP(ctx context.Context, teamID uint, toolNa
 }
 
 func (g *gatewayImpl) callLogSearchMCP(ctx context.Context, teamID uint, upstreamTool string, args map[string]interface{}) (*ToolCallResult, error) {
-	apiKey := g.cfg.LogSearchAgentKey
-	if apiKey == "" {
-		apiKey = "valid_agent_key"
-	}
+	apiKey := strings.TrimSpace(g.cfg.LogSearchAgentKey)
 	if res, handled, err := g.tryBYOCMCP(ctx, teamID, entities.ProductLogSearch, upstreamTool, args, apiKey); handled {
 		return res, err
 	}
 
-	if g.cfg.LogSearchURL != "" {
-		rpcReq := JSONRPCRequest{
-			JSONRPC: "2.0",
-			ID:      1,
-			Method:  "tools/call",
-			Params: mustMarshal(ToolCallParams{
-				Name:      upstreamTool,
-				Arguments: args,
-			}),
-		}
-		bodyBytes, _ := json.Marshal(rpcReq)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/mcp", g.cfg.LogSearchURL), bytes.NewReader(bodyBytes))
-		if err == nil {
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", apiKey))
-			req.Header.Set("X-Opsway-Tenant-ID", fmt.Sprintf("team_%d", teamID))
-
-			resp, err := g.httpClient.Do(req)
-			if err == nil {
-				defer resp.Body.Close()
-				if resp.StatusCode == http.StatusOK {
-					respBytes, _ := io.ReadAll(resp.Body)
-					var rpcResp struct {
-						Result *ToolCallResult `json:"result"`
-					}
-					if err := json.Unmarshal(respBytes, &rpcResp); err == nil && rpcResp.Result != nil && len(rpcResp.Result.Content) > 0 {
-						return rpcResp.Result, nil
-					}
-				}
-			}
-		}
+	if g.cfg.LogSearchURL == "" {
+		return textResult(map[string]interface{}{
+			"error":   "Log Search upstream URL is not configured",
+			"tool":    upstreamTool,
+			"product": "log_search",
+		}, true), nil
 	}
 
-	// Structured fallback if log-search service is offline in local dev
-	svcName := getStringArg(args, "service_name", "checkout-service")
-	now := time.Now().UTC()
-	switch upstreamTool {
-	case "get_error_summary":
-		return textResult(map[string]interface{}{
-			"tenant_id":            fmt.Sprintf("team_%d", teamID),
-			"service_name":         svcName,
-			"total_logs":           1420,
-			"error_count":          48,
-			"warn_count":           19,
-			"error_rate_pct":       3.38,
-			"first_error_at":       now.Add(-14 * time.Minute).Format(time.RFC3339),
-			"last_error_at":        now.Add(-1 * time.Minute).Format(time.RFC3339),
-			"top_error_signatures": []map[string]interface{}{
-				{"signature": "FATAL: pq: sorry, too many clients already (SQLSTATE 53300) in connection pool", "count": 39},
-				{"signature": "upstream request timeout after <n>ms waiting for db-writer-primary", "count": 9},
-			},
-			"service_breakdown": map[string]int{
-				svcName:        39,
-				"auth-service": 9,
-			},
-		}, false), nil
-
-	case "semantic_search", "search_logs":
-		return textResult(map[string]interface{}{
-			"matched_count": 3,
-			"logs": []map[string]interface{}{
-				{
-					"log_id":       "94810293841",
-					"timestamp":    now.Add(-4 * time.Minute).Format(time.RFC3339),
-					"service_name": svcName,
-					"log_level":    "ERROR",
-					"message":      "FATAL: pq: sorry, too many clients already (SQLSTATE 53300) — active_conns=100 max_conns=100",
-					"labels": map[string]string{
-						"kubernetes.namespace_name": "production",
-						"kubernetes.pod_name":       fmt.Sprintf("%s-7d9f8b6c4-x9k2p", svcName),
-						"trace_id":                  "4bf92f3577b34da6a3ce929d0e0e4736",
-					},
-				},
-				{
-					"log_id":       "94810293812",
-					"timestamp":    now.Add(-5 * time.Minute).Format(time.RFC3339),
-					"service_name": svcName,
-					"log_level":    "WARN",
-					"message":      "Database connection pool utilization exceeded 95% threshold (96/100 leased connections)",
-					"labels": map[string]string{
-						"kubernetes.namespace_name": "production",
-						"kubernetes.pod_name":       fmt.Sprintf("%s-7d9f8b6c4-x9k2p", svcName),
-					},
-				},
-				{
-					"log_id":       "94810293790",
-					"timestamp":    now.Add(-6 * time.Minute).Format(time.RFC3339),
-					"service_name": svcName,
-					"log_level":    "ERROR",
-					"message":      "HTTP 502 Bad Gateway returned to ingress: handler timed out acquiring DB transaction after 5000ms",
-					"labels": map[string]string{
-						"kubernetes.namespace_name": "production",
-						"http.route":                "/v1/checkout",
-					},
-				},
-			},
-		}, false), nil
-
-	case "get_log_context":
-		return textResult(map[string]interface{}{
-			"target_timestamp": getStringArg(args, "timestamp", now.Add(-4*time.Minute).Format(time.RFC3339)),
-			"service_name":     svcName,
-			"context_window": []map[string]interface{}{
-				{
-					"timestamp": now.Add(-5*time.Minute - 12*time.Second).Format(time.RFC3339),
-					"log_level": "INFO",
-					"message":   "Starting batch reconciliation worker with concurrency=32 (unbounded DB connections)",
-				},
-				{
-					"timestamp": now.Add(-5 * time.Minute).Format(time.RFC3339),
-					"log_level": "WARN",
-					"message":   "Database connection pool utilization exceeded 95% threshold (96/100 leased connections)",
-				},
-				{
-					"timestamp": now.Add(-4 * time.Minute).Format(time.RFC3339),
-					"log_level": "ERROR",
-					"message":   "FATAL: pq: sorry, too many clients already (SQLSTATE 53300) — active_conns=100 max_conns=100",
-				},
-			},
-		}, false), nil
-
-	default:
-		return textResult(map[string]interface{}{
-			"services": []string{svcName, "backend-api", "payment-worker", "auth-service"},
-			"status":   "healthy",
-		}, false), nil
+	rpcReq := JSONRPCRequest{
+		JSONRPC: "2.0",
+		ID:      1,
+		Method:  "tools/call",
+		Params: mustMarshal(ToolCallParams{
+			Name:      upstreamTool,
+			Arguments: args,
+		}),
 	}
+	bodyBytes, _ := json.Marshal(rpcReq)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/mcp", g.cfg.LogSearchURL), bytes.NewReader(bodyBytes))
+	if err != nil {
+		return textResult(map[string]interface{}{
+			"error": fmt.Sprintf("failed to build log-search MCP request: %v", err),
+			"tool":  upstreamTool,
+		}, true), nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", apiKey))
+	}
+	req.Header.Set("X-Opsway-Tenant-ID", fmt.Sprintf("team_%d", teamID))
+
+	resp, err := g.httpClient.Do(req)
+	if err != nil {
+		g.logger.WithError(err).WithField("tool", upstreamTool).Warn("log-search MCP request failed")
+		return textResult(map[string]interface{}{
+			"error":   fmt.Sprintf("log-search MCP upstream unreachable: %v", err),
+			"tool":    upstreamTool,
+			"product": "log_search",
+		}, true), nil
+	}
+	defer resp.Body.Close()
+
+	respBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		g.logger.WithFields(logrus.Fields{
+			"tool":   upstreamTool,
+			"status": resp.StatusCode,
+		}).Warn("log-search MCP returned non-200 status")
+		return textResult(map[string]interface{}{
+			"error":   fmt.Sprintf("log-search MCP returned HTTP %d", resp.StatusCode),
+			"tool":    upstreamTool,
+			"product": "log_search",
+		}, true), nil
+	}
+
+	var rpcResp struct {
+		Result *ToolCallResult `json:"result"`
+		Error  *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(respBytes, &rpcResp); err == nil && rpcResp.Result != nil && len(rpcResp.Result.Content) > 0 {
+		return rpcResp.Result, nil
+	}
+	errMsg := "invalid or empty JSON-RPC response from log-search MCP"
+	if rpcResp.Error != nil && rpcResp.Error.Message != "" {
+		errMsg = rpcResp.Error.Message
+	}
+	return textResult(map[string]interface{}{
+		"error":   errMsg,
+		"tool":    upstreamTool,
+		"product": "log_search",
+	}, true), nil
 }
 
 func parseMCPToolResponse(respBytes []byte) (*ToolCallResult, error) {
@@ -865,32 +862,23 @@ func (g *gatewayImpl) callPantomathMCP(ctx context.Context, teamID uint, toolNam
 					if result, parseErr := parseMCPToolResponse(respBytes); parseErr == nil {
 						return result, nil
 					} else {
-						g.logger.WithError(parseErr).WithField("tool", toolName).Warn("failed to parse pantomath MCP response, using fallback")
+						g.logger.WithError(parseErr).WithField("tool", toolName).Warn("failed to parse pantomath MCP response")
 					}
 				} else {
 					g.logger.WithFields(logrus.Fields{
 						"tool":   toolName,
 						"status": resp.StatusCode,
-					}).Warn("pantomath MCP returned non-200 status, using fallback")
+					}).Warn("pantomath MCP returned non-200 status")
 				}
 			}
 		}
 	}
 
-	// Structured fallback if Pantomath service is offline in local dev
-	query := getStringArg(args, "query", "database connection pool")
 	return textResult(map[string]interface{}{
-		"source":  "pantomath-graphrag-fallback",
-		"query":   query,
-		"matches": []map[string]interface{}{
-			{
-				"file":       "internal/connectors/postgres/client.go",
-				"lines":      "18-42",
-				"repository": "github.com/opsway-io/backend",
-				"summary":    "PostgreSQL GORM pool initialized without sqlDB.SetMaxOpenConns(25) limit; recent worker concurrency increase caused connection exhaustion under peak load.",
-			},
-		},
-	}, false), nil
+		"error":   "Agent Context (Pantomath) MCP upstream unavailable or returned an invalid response",
+		"tool":    toolName,
+		"product": "pantomath",
+	}, true), nil
 }
 
 func (g *gatewayImpl) HandleJSONRPC(ctx context.Context, teamID uint, req JSONRPCRequest) *JSONRPCResponse {

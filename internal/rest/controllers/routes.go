@@ -2,10 +2,12 @@ package controllers
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/alerting"
 	"github.com/opsway-io/backend/internal/apikey"
+	"github.com/opsway-io/backend/internal/auditlog"
 	auth "github.com/opsway-io/backend/internal/authentication"
 	"github.com/opsway-io/backend/internal/billing"
 	"github.com/opsway-io/backend/internal/catalog"
@@ -117,9 +119,6 @@ func Register(
 	if mcpGatewayCfg.LogSearchPublicURL == "" {
 		mcpGatewayCfg.LogSearchPublicURL = "https://logs.opsway.eu"
 	}
-	if mcpGatewayCfg.LogSearchAgentKey == "" {
-		mcpGatewayCfg.LogSearchAgentKey = "valid_agent_key"
-	}
 	if mcpGatewayCfg.PantomathURL == "" {
 		mcpGatewayCfg.PantomathURL = "http://pantomath.pantomath.svc.cluster.local:8000"
 	}
@@ -203,6 +202,7 @@ func Register(
 		catalogService.SetMonitoringConfig(mcpGatewayCfg.MonitoringURL, monitoringInternalKey)
 	}
 	lifecyclePublisher := hubcontrol.NewLifecyclePublisher(redisClient, logger.WithField("module", "hub_lifecycle"))
+	webhookHandlers.LifecyclePublisher = lifecyclePublisher
 	platformService := platform.NewService(db, logger.WithField("module", "platform"))
 	ProductGuard := middleware.ProductGuardFactory(logger, platformService)
 
@@ -217,6 +217,24 @@ func Register(
 	// Teams
 
 	teamsGroup := teams.Register(authRoot, logger, teamService, userService, billingService, escalationService, lifecyclePublisher)
+	auditLogService := auditlog.NewService(db)
+	teamsGroup.Use(auditLogService.Middleware())
+	teamsGroup.GET("/audit-logs", func(c echo.Context) error {
+		teamID, err := strconv.ParseUint(c.Param("teamId"), 10, 64)
+		if err != nil || teamID == 0 {
+			return echo.ErrBadRequest
+		}
+		offset, _ := strconv.Atoi(c.QueryParam("offset"))
+		limit, _ := strconv.Atoi(c.QueryParam("limit"))
+		logs, total, err := auditLogService.ListByTeam(c.Request().Context(), uint(teamID), offset, limit)
+		if err != nil {
+			return echo.ErrInternalServerError
+		}
+		return c.JSON(200, map[string]interface{}{
+			"logs":  logs,
+			"total": total,
+		})
+	})
 
 	// BYOC Data Planes & Outbound Reverse-Tunnel Relay Broker
 	dataplanes.Register(root, teamsGroup, logger.WithField("module", "dataplanes"), dataPlaneService, teamService)

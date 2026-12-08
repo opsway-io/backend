@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"os"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -59,6 +60,18 @@ type Config struct {
 	Pantomath      PantomathConfig                       `mapstructure:"pantomath"`
 	Agent          AgentRunnerConfig                     `mapstructure:"agent"`
 	Platform       PlatformConfig                        `mapstructure:"platform"`
+	Telegram       TelegramConfig                        `mapstructure:"telegram"`
+	Twilio         TwilioConfig                          `mapstructure:"twilio"`
+}
+
+type TelegramConfig struct {
+	BotToken string `mapstructure:"bot_token" default:""`
+}
+
+type TwilioConfig struct {
+	AccountSID string `mapstructure:"account_sid" default:""`
+	AuthToken  string `mapstructure:"auth_token" default:""`
+	FromNumber string `mapstructure:"from_number" default:""`
 }
 
 type PlatformConfig struct {
@@ -80,7 +93,8 @@ func (c MonitoringConfig) EffectiveInternalKey(fallback string) string {
 type LogSearchConfig struct {
 	URL         string `mapstructure:"url" default:"http://log-search.log-search.svc.cluster.local:8080"`
 	PublicURL   string `mapstructure:"public_url" default:"https://logs.opsway.eu"`
-	AgentAPIKey string `mapstructure:"agent_api_key" default:"valid_agent_key"`
+	AgentAPIKey string `mapstructure:"agent_api_key" default:""`
+	IngestKey   string `mapstructure:"ingest_api_key" default:""`
 }
 
 type PantomathConfig struct {
@@ -206,9 +220,15 @@ func getLogger(config LogConfig) *logrus.Logger {
 		logger.SetFormatter(&logrus.TextFormatter{})
 	}
 
-	// Hook into log-search
-	hook := logger_pkg.NewLogSearchHook("http://log-search.log-search.svc.cluster.local:8080/v1/logs", "valid_token_billing")
-	logger.AddHook(hook)
+	// Hook into log-search only when an ingest key is explicitly configured
+	if ingestKey := strings.TrimSpace(os.Getenv("LOG_SEARCH_INGEST_API_KEY")); ingestKey != "" {
+		ingestURL := strings.TrimSpace(os.Getenv("LOG_SEARCH_INGEST_URL"))
+		if ingestURL == "" {
+			ingestURL = "http://log-search.log-search.svc.cluster.local:8080/v1/logs"
+		}
+		hook := logger_pkg.NewLogSearchHook(ingestURL, ingestKey)
+		logger.AddHook(hook)
+	}
 
 	return logger
 }

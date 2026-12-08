@@ -4,6 +4,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/authentication"
 	"github.com/opsway-io/backend/internal/billing"
+	"github.com/opsway-io/backend/internal/hubcontrol"
 	"github.com/opsway-io/backend/internal/incident"
 	"github.com/opsway-io/backend/internal/investigation"
 	"github.com/opsway-io/backend/internal/notification/email"
@@ -22,6 +23,7 @@ type Handlers struct {
 	InvestigationService  investigation.Service
 	EmailSender           email.Sender
 	UsageGuard            *usage.Guard
+	LifecyclePublisher    hubcontrol.LifecyclePublisher
 }
 
 func Register(

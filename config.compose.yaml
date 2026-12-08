@@ -87,7 +87,8 @@ monitoring:
 log_search:
   url: "http://log-search:8080"
   public_url: "https://logs.opsway.eu"
-  agent_api_key: "valid_agent_key"
+  agent_api_key: ""
+  ingest_api_key: ""
 
 pantomath:
   enabled: true
@@ -101,3 +102,11 @@ agent:
 platform:
   owners:
     - "admin@opsway.eu"
+
+telegram:
+  bot_token: ""
+
+twilio:
+  account_sid: ""
+  auth_token: ""
+  from_number: ""

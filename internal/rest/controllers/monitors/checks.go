@@ -73,14 +73,9 @@ func getChecksAnomalies(teamID uint, monitorID uint, checks *[]check.Check) ([]b
 	}
 	url := fmt.Sprintf("%s/predict", forecasterURL)
 
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(reqBody))
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Post(url, "application/json", bytes.NewBuffer(reqBody))
 	if err != nil {
-		// Fallback to localhost if running outside docker network
-		url = "http://localhost:8000/predict"
-		resp, err = http.Post(url, "application/json", bytes.NewBuffer(reqBody))
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	defer resp.Body.Close()
 

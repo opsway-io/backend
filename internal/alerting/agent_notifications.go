@@ -287,7 +287,11 @@ func (w *worker) sendAgentActionTelegram(ctx context.Context, ev *events.AgentAc
 		return
 	}
 
-	botToken := "mock_telegram_bot_token"
+	botToken := w.config.effectiveTelegramBotToken()
+	if botToken == "" {
+		w.logger.Warn("telegram bot token not configured; skipping agent action telegram alert")
+		return
+	}
 	dashboardURL := w.agentActionDashboardURL(ev)
 	actionsText := formatAgentActionsPlain(ev.Actions)
 	message := fmt.Sprintf(
@@ -349,15 +353,13 @@ func (w *worker) sendAgentActionSms(ctx context.Context, ev *events.AgentActionR
 		w.logger.WithError(err).Error("failed to get team users for agent action sms")
 		return
 	}
+	dashboardURL := w.agentActionDashboardURL(ev)
+	msg := fmt.Sprintf("[Opsway Agent] %s (%s): %d action(s) awaiting approval. %s", agentActionHeaderTitle(ev), ev.ServiceName, len(ev.Actions), dashboardURL)
 	for _, u := range *users {
 		if u.PhoneNumber == nil || *u.PhoneNumber == "" {
 			continue
 		}
-		w.logger.WithFields(map[string]interface{}{
-			"phone":   *u.PhoneNumber,
-			"service": ev.ServiceName,
-			"actions": len(ev.Actions),
-		}).Info("mock sending SMS agent action required notification")
+		w.sendTwilioSMS(ctx, *u.PhoneNumber, msg)
 	}
 }
 
@@ -370,15 +372,12 @@ func (w *worker) sendAgentActionVoice(ctx context.Context, ev *events.AgentActio
 		w.logger.WithError(err).Error("failed to get team users for agent action voice")
 		return
 	}
+	spoken := fmt.Sprintf("Opsway autonomous agent alert for %s. %d remediation actions require your approval.", ev.ServiceName, len(ev.Actions))
 	for _, u := range *users {
 		if u.PhoneNumber == nil || *u.PhoneNumber == "" {
 			continue
 		}
-		w.logger.WithFields(map[string]interface{}{
-			"phone":   *u.PhoneNumber,
-			"service": ev.ServiceName,
-			"actions": len(ev.Actions),
-		}).Info("mock sending Voice agent action required notification")
+		w.sendTwilioVoice(ctx, *u.PhoneNumber, spoken)
 	}
 }
 

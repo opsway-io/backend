@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -26,8 +27,8 @@ type InternalUsageIngestRequest struct {
 }
 
 func (h *Handlers) requireInternalControlAuth(c echo.Context) bool {
-	if h.InternalAgentKey == "" {
-		return true
+	if strings.TrimSpace(h.InternalAgentKey) == "" {
+		return false
 	}
 	authHeader := strings.TrimSpace(c.Request().Header.Get("Authorization"))
 	return authHeader == "Bearer "+h.InternalAgentKey
@@ -220,6 +221,35 @@ func (h *Handlers) PostInternalNotificationsDispatch(c echo.Context) error {
 				"metadata":  req.Metadata,
 			})
 		}
+		if teamEntity.DatadogWebhookURL != nil && strings.TrimSpace(*teamEntity.DatadogWebhookURL) != "" {
+			postJSON("datadog", *teamEntity.DatadogWebhookURL, map[string]interface{}{
+				"title":      req.Title,
+				"text":       summaryText,
+				"alert_type": strings.ToLower(req.Severity),
+				"tags":       []string{"source:opsway", "product:" + req.Product},
+			})
+		}
+		if teamEntity.NewRelicWebhookURL != nil && strings.TrimSpace(*teamEntity.NewRelicWebhookURL) != "" {
+			postJSON("new_relic", *teamEntity.NewRelicWebhookURL, map[string]interface{}{
+				"eventType": "OpswayNotification",
+				"product":   req.Product,
+				"severity":  req.Severity,
+				"title":     req.Title,
+				"body":      req.Body,
+				"url":       req.URL,
+			})
+		}
+		if teamEntity.TelegramChatID != nil && strings.TrimSpace(*teamEntity.TelegramChatID) != "" {
+			if botToken := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")); botToken != "" {
+				tgURL := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", botToken)
+				postJSON("telegram", tgURL, map[string]interface{}{
+					"chat_id": strings.TrimSpace(*teamEntity.TelegramChatID),
+					"text":    summaryText,
+				})
+			} else {
+				failed = append(failed, "telegram")
+			}
+		}
 	}
 
 	if h.EmailSender != nil && h.UserService != nil && len(req.TargetUserIDs) > 0 {
@@ -299,6 +329,54 @@ func (h *Handlers) GetInternalTeamMembers(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]interface{}{
 		"teamId":  teamID,
 		"members": members,
+	})
+}
+
+// GetInternalTeamIntegrations exposes a team's configured workspace integration credentials
+// over internal control-plane auth so standalone product services (e.g. Monitoring's
+// GitHub/Jira incident issue export) can read them without direct Hub DB access.
+func (h *Handlers) GetInternalTeamIntegrations(c echo.Context) error {
+	if !h.requireInternalControlAuth(c) {
+		return echo.ErrUnauthorized
+	}
+	teamID := parseTenantOrTeamID(0, c.Param("teamId"))
+	if teamID == 0 {
+		return echo.ErrBadRequest
+	}
+	if h.TeamService == nil {
+		return echo.ErrServiceUnavailable
+	}
+	t, err := h.TeamService.GetByID(c.Request().Context(), teamID)
+	if err != nil || t == nil {
+		return echo.ErrNotFound
+	}
+	strOrEmpty := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return strings.TrimSpace(*p)
+	}
+	teamName := t.Name
+	if t.DisplayName != nil && strings.TrimSpace(*t.DisplayName) != "" {
+		teamName = strings.TrimSpace(*t.DisplayName)
+	}
+	return c.JSON(http.StatusOK, map[string]interface{}{
+		"teamId":                   t.ID,
+		"teamName":                 teamName,
+		"slackWebhookUrl":          strOrEmpty(t.SlackWebhookURL),
+		"discordWebhookUrl":        strOrEmpty(t.DiscordWebhookURL),
+		"microsoftTeamsWebhookUrl": strOrEmpty(t.MicrosoftTeamsWebhookURL),
+		"webhookUrl":               strOrEmpty(t.WebhookURL),
+		"telegramChatId":           strOrEmpty(t.TelegramChatID),
+		"datadogWebhookUrl":        strOrEmpty(t.DatadogWebhookURL),
+		"newRelicWebhookUrl":       strOrEmpty(t.NewRelicWebhookURL),
+		"githubOwner":              strings.TrimSpace(os.Getenv("GITHUB_ISSUE_OWNER")),
+		"githubRepo":               strings.TrimSpace(os.Getenv("GITHUB_ISSUE_REPO")),
+		"githubToken":              strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
+		"jiraBaseUrl":              strings.TrimSpace(os.Getenv("JIRA_BASE_URL")),
+		"jiraEmail":                strings.TrimSpace(os.Getenv("JIRA_EMAIL")),
+		"jiraApiToken":             strings.TrimSpace(os.Getenv("JIRA_API_TOKEN")),
+		"jiraProjectKey":           strings.TrimSpace(os.Getenv("JIRA_PROJECT_KEY")),
 	})
 }
 

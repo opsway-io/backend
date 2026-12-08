@@ -14,6 +14,7 @@ import (
 	portalsession "github.com/stripe/stripe-go/v81/billingportal/session"
 	"github.com/stripe/stripe-go/v81/checkout/session"
 	"github.com/stripe/stripe-go/v81/customersession"
+	"github.com/stripe/stripe-go/v81/invoiceitem"
 	"github.com/stripe/stripe-go/v81/price"
 	"github.com/stripe/stripe-go/v81/product"
 	"github.com/stripe/stripe-go/v81/subscription"
@@ -84,6 +85,7 @@ type Service interface {
 	DowngradeTeamToFree(ctx context.Context, teamID uint) error
 	ResetPeriodUsage(ctx context.Context, teamID uint, nextResetAt time.Time) error
 	ResetExpiredFreeUsage(ctx context.Context) error
+	ReportOverageInvoiceItem(ctx context.Context, team *entities.Team, idempotencyKey, description string, amountCents int64) error
 }
 
 type ServiceImpl struct {
@@ -904,4 +906,31 @@ func (s *ServiceImpl) ResetExpiredFreeUsage(ctx context.Context) error {
 			"current_usage":  0,
 			"usage_reset_at": next,
 		}).Error
+}
+
+// ReportOverageInvoiceItem creates an idempotent Stripe pending invoice item (in EUR)
+// for Pay-As-You-Go overage accrued during the current billing cycle.
+func (s *ServiceImpl) ReportOverageInvoiceItem(ctx context.Context, team *entities.Team, idempotencyKey, description string, amountCents int64) error {
+	if amountCents <= 0 || team == nil || team.StripeCustomerID == nil || strings.TrimSpace(*team.StripeCustomerID) == "" {
+		return nil
+	}
+	if !s.IsConfigured() {
+		return fmt.Errorf("stripe is not configured for overage billing")
+	}
+	currency := strings.ToLower(strings.TrimSpace(s.Config.Currency))
+	if currency == "" {
+		currency = "eur"
+	}
+	params := &stripe.InvoiceItemParams{
+		Customer:    stripe.String(strings.TrimSpace(*team.StripeCustomerID)),
+		Amount:      stripe.Int64(amountCents),
+		Currency:    stripe.String(currency),
+		Description: stripe.String(description),
+	}
+	params.Context = ctx
+	if strings.TrimSpace(idempotencyKey) != "" {
+		params.SetIdempotencyKey(strings.TrimSpace(idempotencyKey))
+	}
+	_, err := invoiceitem.New(params)
+	return err
 }

@@ -30,13 +30,13 @@ const (
 	WarningThresholdPct = 80.0
 )
 
-// Unit overage rates in cents per unit (or per block for high-count metrics) on paid plans.
+// Unit overage rates in EUR cents per unit (or per block for high-count metrics) on paid plans.
 var overageUnitCents = map[string]int{
-	"ingestion_gb":           50,   // $0.50 / GB
-	"managed_investigations": 25,   // $0.25 / AI run
-	"monitors":               100,  // $1.00 / monitor
-	"indexed_products":       1000, // $10.00 / Pantomath product
-	"indexed_repos":          200,  // $2.00 / Pantomath repo
+	"ingestion_gb":           50,   // €0.50 / GB
+	"managed_investigations": 25,   // €0.25 / AI run
+	"monitors":               100,  // €1.00 / monitor
+	"indexed_products":       1000, // €10.00 / Pantomath product
+	"indexed_repos":          200,  // €2.00 / Pantomath repo
 }
 
 func estimateOverageCents(quotaKey string, overUnits float64) int {
@@ -45,10 +45,10 @@ func estimateOverageCents(quotaKey string, overUnits float64) int {
 	}
 	switch quotaKey {
 	case "monthly_tokens":
-		// $5.00 per 1M overage tokens
+		// €5.00 per 1M overage tokens
 		return int(math.Ceil((overUnits / 1_000_000.0) * 500.0))
 	case "vector_chunks":
-		// $0.50 per 10k overage vector chunks
+		// €0.50 per 10k overage vector chunks
 		return int(math.Ceil((overUnits / 10_000.0) * 50.0))
 	default:
 		if unitPrice := overageUnitCents[quotaKey]; unitPrice > 0 {
@@ -352,6 +352,23 @@ func (g *Guard) EvaluateTeam(ctx context.Context, teamID uint) ([]ProductEnforce
 		row.TopConsumerHint = t.topHint
 		row.GraceStartedAt = graceStart
 		row.GraceExpiresAt = graceEnd
+
+		// Report any unbilled Pay-As-You-Go overage delta to Stripe idempotently.
+		if nextState == entities.QuotaStateOverageBilling && overageCents > row.ReportedOverageCents && g.billingSvc != nil {
+			deltaCents := overageCents - row.ReportedOverageCents
+			idemKey := fmt.Sprintf("opsway-overage-%d-%s-%s-%s-%d", teamID, t.product, t.quota.Key, cycleStart, overageCents)
+			desc := fmt.Sprintf("Opsway %s Pay-As-You-Go overage (%s, cycle %s)", t.product, t.quota.Label, cycleStart)
+			if err := g.billingSvc.ReportOverageInvoiceItem(ctx, &team, idemKey, desc, int64(deltaCents)); err != nil {
+				g.logger.WithError(err).WithFields(logrus.Fields{
+					"teamId":     teamID,
+					"product":    t.product,
+					"quotaKey":   t.quota.Key,
+					"deltaCents": deltaCents,
+				}).Warn("failed to report overage invoice item to Stripe")
+			} else {
+				row.ReportedOverageCents = overageCents
+			}
+		}
 
 		shouldNotify := false
 		switch nextState {

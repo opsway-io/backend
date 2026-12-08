@@ -75,6 +75,9 @@ func (h *Handlers) PostCreateCheckoutSession(c hs.AuthenticatedContext) error {
 			c.Log.WithError(err).Debug("cancel subscription")
 			return echo.ErrInternalServerError
 		}
+		if h.LifecyclePublisher != nil {
+			_ = h.LifecyclePublisher.PublishEntitlementChanged(c.Request().Context(), team.ID, "", string(targetTier), true)
+		}
 		return c.JSON(http.StatusOK, "")
 	}
 
@@ -91,6 +94,9 @@ func (h *Handlers) PostCreateCheckoutSession(c hs.AuthenticatedContext) error {
 	if err != nil {
 		c.Log.WithError(err).Debug("update subscription")
 		return echo.ErrInternalServerError
+	}
+	if h.LifecyclePublisher != nil {
+		_ = h.LifecyclePublisher.PublishEntitlementChanged(c.Request().Context(), team.ID, "", string(targetTier), true)
 	}
 	return c.JSON(http.StatusOK, "")
 }

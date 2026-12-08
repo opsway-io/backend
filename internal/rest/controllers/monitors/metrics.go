@@ -49,14 +49,9 @@ func getMetricsPredictions(teamID uint, monitorID uint, metrics *[]check.AggMetr
 	}
 	url := fmt.Sprintf("%s/predict", forecasterURL)
 
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(reqBody))
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Post(url, "application/json", bytes.NewBuffer(reqBody))
 	if err != nil {
-		// Fallback to localhost if running outside docker network
-		url = "http://localhost:8000/predict"
-		resp, err = http.Post(url, "application/json", bytes.NewBuffer(reqBody))
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	defer resp.Body.Close()
 
@@ -103,13 +98,9 @@ func getMetricsForecast(teamID uint, monitorID uint, timestamps []string) (*Fore
 	}
 	url := fmt.Sprintf("%s/forecast", forecasterURL)
 
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(reqBody))
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Post(url, "application/json", bytes.NewBuffer(reqBody))
 	if err != nil {
-		url = "http://localhost:8000/forecast"
-		resp, err = http.Post(url, "application/json", bytes.NewBuffer(reqBody))
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	defer resp.Body.Close()
 

@@ -679,8 +679,8 @@ func (h *Handlers) GetLogSearchServices(c hs.AuthenticatedContext) error {
 		return echo.ErrBadRequest
 	}
 	res, _ := h.MCPGateway.CallTool(c.Request().Context(), req.TeamID, "logs.list_services", map[string]interface{}{})
-	services := []string{"checkout-service", "backend-api", "payment-worker", "auth-service", "status-page"}
-	if res != nil && len(res.Content) > 0 {
+	services := []string{}
+	if res != nil && !res.IsError && len(res.Content) > 0 {
 		var parsed struct {
 			Services []string `json:"services"`
 		}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -32,6 +33,33 @@ import (
 type WorkerConfig struct {
 	ApplicationURL    string `mapstructure:"application_url" default:"http://localhost:5173"`
 	StatusPageBaseURL string `mapstructure:"status_page_base_url" default:"http://localhost:5174"`
+	TelegramBotToken  string `mapstructure:"telegram_bot_token" default:""`
+	TwilioAccountSID  string `mapstructure:"twilio_account_sid" default:""`
+	TwilioAuthToken   string `mapstructure:"twilio_auth_token" default:""`
+	TwilioFromNumber  string `mapstructure:"twilio_from_number" default:""`
+}
+
+func (c WorkerConfig) effectiveTelegramBotToken() string {
+	if strings.TrimSpace(c.TelegramBotToken) != "" {
+		return strings.TrimSpace(c.TelegramBotToken)
+	}
+	return strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
+}
+
+func (c WorkerConfig) effectiveTwilio() (accountSID, authToken, fromNumber string) {
+	accountSID = strings.TrimSpace(c.TwilioAccountSID)
+	if accountSID == "" {
+		accountSID = strings.TrimSpace(os.Getenv("TWILIO_ACCOUNT_SID"))
+	}
+	authToken = strings.TrimSpace(c.TwilioAuthToken)
+	if authToken == "" {
+		authToken = strings.TrimSpace(os.Getenv("TWILIO_AUTH_TOKEN"))
+	}
+	fromNumber = strings.TrimSpace(c.TwilioFromNumber)
+	if fromNumber == "" {
+		fromNumber = strings.TrimSpace(os.Getenv("TWILIO_FROM_NUMBER"))
+	}
+	return accountSID, authToken, fromNumber
 }
 
 type Worker interface {
@@ -343,36 +371,44 @@ func (w *worker) processAlertRuleUpdatedMessage(ctx context.Context, payload []b
 
 	resolved := false
 	offset := 0
-	limit := 100 // Hardcoded limit for now, ideally handle pagination if many incidents
-	incidents, err := w.incidentSvc.GetByTeamIDAndStatusPaginated(ctx, rule.TeamID, &resolved, &offset, &limit)
-	if err != nil {
-		w.logger.WithError(err).Error("failed to get active incidents for team")
-		return
-	}
-
-	w.logger.Infof("Found %d active incidents for team %d", len(*incidents), rule.TeamID)
-
-	for _, incident := range *incidents {
-		w.logger.Infof("Evaluating incident %d ('%s') against rule condition '%s'", incident.ID, incident.Title, rule.Condition)
-		if rule.Condition == "*" || strings.Contains(strings.ToLower(incident.Title), strings.ToLower(rule.Condition)) {
-			// Check if we already triggered for this incident to avoid spam
-			hasTriggered, err := w.alertService.HasTriggered(ctx, incident.ID, rule.ID)
-			if err != nil {
-				w.logger.WithError(err).Error("failed to check if alert has triggered")
-				continue
-			}
-
-			w.logger.Infof("Incident %d match rule %d. HasTriggered=%v", incident.ID, rule.ID, hasTriggered)
-
-			if !hasTriggered {
-				// Pass a copy of incident since range loop var changes
-				inc := incident
-				w.logger.Infof("Triggering rule %d for incident %d", rule.ID, incident.ID)
-				w.triggerRule(ctx, &inc, rule, 1) // Base tier
-			}
-		} else {
-			w.logger.Infof("Incident %d does NOT match rule condition", incident.ID)
+	limit := 100
+	for {
+		incidents, err := w.incidentSvc.GetByTeamIDAndStatusPaginated(ctx, rule.TeamID, &resolved, &offset, &limit)
+		if err != nil {
+			w.logger.WithError(err).Error("failed to get active incidents for team")
+			return
 		}
+		if incidents == nil || len(*incidents) == 0 {
+			break
+		}
+
+		w.logger.Infof("Found %d active incidents (offset %d) for team %d", len(*incidents), offset, rule.TeamID)
+
+		for _, incident := range *incidents {
+			w.logger.Infof("Evaluating incident %d ('%s') against rule condition '%s'", incident.ID, incident.Title, rule.Condition)
+			if rule.Condition == "*" || strings.Contains(strings.ToLower(incident.Title), strings.ToLower(rule.Condition)) {
+				hasTriggered, err := w.alertService.HasTriggered(ctx, incident.ID, rule.ID)
+				if err != nil {
+					w.logger.WithError(err).Error("failed to check if alert has triggered")
+					continue
+				}
+
+				w.logger.Infof("Incident %d match rule %d. HasTriggered=%v", incident.ID, rule.ID, hasTriggered)
+
+				if !hasTriggered {
+					inc := incident
+					w.logger.Infof("Triggering rule %d for incident %d", rule.ID, incident.ID)
+					w.triggerRule(ctx, &inc, rule, 1) // Base tier
+				}
+			} else {
+				w.logger.Infof("Incident %d does NOT match rule condition", incident.ID)
+			}
+		}
+
+		if len(*incidents) < limit {
+			break
+		}
+		offset += limit
 	}
 }
 
@@ -712,26 +748,63 @@ func (w *worker) scheduleEscalationCheck(ctx context.Context, incident *entities
 }
 
 func (w *worker) triggerMaintenanceRule(ctx context.Context, maintenance *entities.Maintenance, rule *entities.AlertRule, action string) {
-	// Create a mock incident to reuse the incident alerting channels
-	mockTitle := fmt.Sprintf("Maintenance %s: %s", strings.ToUpper(action), maintenance.Title)
-	mockDesc := maintenance.Description
-
-	mockIncident := &entities.Incident{
-		ID:       maintenance.ID, // use maintenance ID just so it's non-zero
-		TeamID:   maintenance.TeamID,
-		Title:    mockTitle,
-		Resolved: action == "completed",
+	var channels []string
+	if err := json.Unmarshal([]byte(rule.Channels), &channels); err != nil {
+		w.logger.WithError(err).Error("failed to parse channels array for maintenance rule")
+		return
 	}
 
-	if mockDesc != nil && *mockDesc != "" {
-		mockIncident.Description = mockDesc
+	t, err := w.teamService.GetByID(ctx, maintenance.TeamID)
+	if err != nil || t == nil {
+		w.logger.WithError(err).Error("failed to load team for maintenance notification")
+		return
 	}
 
-	if len(maintenance.Monitors) > 0 {
-		mockIncident.MonitorID = &maintenance.Monitors[0].ID
+	title := fmt.Sprintf("Maintenance %s: %s", strings.ToUpper(action), maintenance.Title)
+	desc := ""
+	if maintenance.Description != nil {
+		desc = strings.TrimSpace(*maintenance.Description)
 	}
+	maintURL := fmt.Sprintf("%s/maintenance", strings.TrimRight(w.config.ApplicationURL, "/"))
+	bodyText := fmt.Sprintf("🔧 %s\n%s\nView maintenance windows: %s", title, desc, maintURL)
 
-	w.triggerRule(ctx, mockIncident, rule, 1)
+	for _, ch := range channels {
+		switch ch {
+		case "slack":
+			if t.SlackWebhookURL != nil && strings.TrimSpace(*t.SlackWebhookURL) != "" {
+				w.postJSONWebhook(ctx, *t.SlackWebhookURL, map[string]interface{}{"text": bodyText}, "slack (maintenance)")
+			}
+		case "discord":
+			if t.DiscordWebhookURL != nil && strings.TrimSpace(*t.DiscordWebhookURL) != "" {
+				w.postJSONWebhook(ctx, *t.DiscordWebhookURL, map[string]interface{}{"content": bodyText}, "discord (maintenance)")
+			}
+		case "microsoft_teams":
+			if t.MicrosoftTeamsWebhookURL != nil && strings.TrimSpace(*t.MicrosoftTeamsWebhookURL) != "" {
+				w.postJSONWebhook(ctx, *t.MicrosoftTeamsWebhookURL, map[string]interface{}{"title": title, "text": bodyText}, "microsoft_teams (maintenance)")
+			}
+		case "webhook":
+			if t.WebhookURL != nil && strings.TrimSpace(*t.WebhookURL) != "" {
+				w.postJSONWebhook(ctx, *t.WebhookURL, map[string]interface{}{
+					"event":         "maintenance." + action,
+					"maintenanceId": maintenance.ID,
+					"teamId":        maintenance.TeamID,
+					"title":         maintenance.Title,
+					"description":   desc,
+					"url":           maintURL,
+				}, "webhook (maintenance)")
+			}
+		case "telegram":
+			if t.TelegramChatID != nil && strings.TrimSpace(*t.TelegramChatID) != "" {
+				if botToken := w.config.effectiveTelegramBotToken(); botToken != "" {
+					tgURL := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", botToken)
+					w.postJSONWebhook(ctx, tgURL, map[string]interface{}{
+						"chat_id": strings.TrimSpace(*t.TelegramChatID),
+						"text":    bodyText,
+					}, "telegram (maintenance)")
+				}
+			}
+		}
+	}
 }
 
 func (w *worker) triggerRule(ctx context.Context, incident *entities.Incident, rule *entities.AlertRule, tier int) {
@@ -1128,9 +1201,11 @@ func (w *worker) sendTelegramAlert(ctx context.Context, incident *entities.Incid
 		return
 	}
 
-	// Assuming bot token is passed via env, using mock if empty
-	// For production we'd inject this via WorkerConfig
-	botToken := "mock_telegram_bot_token"
+	botToken := w.config.effectiveTelegramBotToken()
+	if botToken == "" {
+		w.logger.Warn("telegram bot token not configured; skipping telegram alert")
+		return
+	}
 
 	monitorName := "Unknown Monitor / Heartbeat"
 	if incident.MonitorID != nil {
@@ -1249,8 +1324,73 @@ func (w *worker) sendSmsAlert(ctx context.Context, incident *entities.Incident, 
 	}
 }
 
+func (w *worker) sendTwilioSMS(ctx context.Context, toPhone, message string) {
+	accountSID, authToken, fromNumber := w.config.effectiveTwilio()
+	if accountSID == "" || authToken == "" || fromNumber == "" {
+		w.logger.WithField("phone", toPhone).Warn("twilio SMS credentials not configured; skipping SMS alert")
+		return
+	}
+	endpoint := fmt.Sprintf("https://api.twilio.com/2010-04-01/Accounts/%s/Messages.json", accountSID)
+	form := url.Values{}
+	form.Set("To", toPhone)
+	form.Set("From", fromNumber)
+	form.Set("Body", message)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		w.logger.WithError(err).Error("failed to create twilio SMS request")
+		return
+	}
+	req.SetBasicAuth(accountSID, authToken)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		w.logger.WithError(err).WithField("phone", toPhone).Error("failed to send twilio SMS alert")
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		w.logger.WithFields(logrus.Fields{"phone": toPhone, "status": resp.StatusCode}).Error("twilio SMS alert rejected")
+	}
+}
+
+func (w *worker) sendTwilioVoice(ctx context.Context, toPhone, spokenMessage string) {
+	accountSID, authToken, fromNumber := w.config.effectiveTwilio()
+	if accountSID == "" || authToken == "" || fromNumber == "" {
+		w.logger.WithField("phone", toPhone).Warn("twilio Voice credentials not configured; skipping Voice alert")
+		return
+	}
+	endpoint := fmt.Sprintf("https://api.twilio.com/2010-04-01/Accounts/%s/Calls.json", accountSID)
+	safeMsg := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(spokenMessage)
+	twiml := fmt.Sprintf("<Response><Say voice=\"alice\">%s</Say></Response>", safeMsg)
+	form := url.Values{}
+	form.Set("To", toPhone)
+	form.Set("From", fromNumber)
+	form.Set("Twiml", twiml)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		w.logger.WithError(err).Error("failed to create twilio Voice request")
+		return
+	}
+	req.SetBasicAuth(accountSID, authToken)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		w.logger.WithError(err).WithField("phone", toPhone).Error("failed to place twilio Voice call")
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		w.logger.WithFields(logrus.Fields{"phone": toPhone, "status": resp.StatusCode}).Error("twilio Voice call rejected")
+	}
+}
+
 func (w *worker) sendFuncSms(ctx context.Context, incident *entities.Incident, usr team.TeamUser) {
-	w.logger.WithField("phone", *usr.PhoneNumber).Info("mock sending SMS alert")
+	msg := fmt.Sprintf("[Opsway Alert] %s — %s/incidents/%d", incident.Title, strings.TrimRight(w.config.ApplicationURL, "/"), incident.ID)
+	w.sendTwilioSMS(ctx, *usr.PhoneNumber, msg)
 }
 
 func (w *worker) sendVoiceAlert(ctx context.Context, incident *entities.Incident, tier int) {
@@ -1328,7 +1468,8 @@ func (w *worker) sendVoiceAlert(ctx context.Context, incident *entities.Incident
 }
 
 func (w *worker) sendFuncVoice(ctx context.Context, incident *entities.Incident, usr team.TeamUser) {
-	w.logger.WithField("phone", *usr.PhoneNumber).Info("mock sending Voice alert")
+	msg := fmt.Sprintf("Opsway incident alert. %s. Please check your Opsway dashboard to acknowledge.", incident.Title)
+	w.sendTwilioVoice(ctx, *usr.PhoneNumber, msg)
 }
 
 func (w *worker) sendDatadogAlert(ctx context.Context, incident *entities.Incident) {
@@ -1460,7 +1601,7 @@ func (w *worker) sendMicrosoftTeamsAlert(ctx context.Context, incident *entities
 		monitorName = "Heartbeat Monitor"
 	}
 
-	dashboardURL := fmt.Sprintf("%s/dashboard/incidents", w.config.ApplicationURL)
+	dashboardURL := fmt.Sprintf("%s/incidents/%d", strings.TrimRight(w.config.ApplicationURL, "/"), incident.ID)
 
 	payload := map[string]interface{}{
 		"@type":      "MessageCard",

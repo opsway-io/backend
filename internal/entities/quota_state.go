@@ -26,6 +26,7 @@ type QuotaNotificationState struct {
 	UsedValue              float64               `gorm:"not null;default:0" json:"usedValue"`
 	LimitValue             float64               `gorm:"not null;default:0" json:"limitValue"`
 	EstimatedOverageCents  int                   `gorm:"not null;default:0" json:"estimatedOverageCents"`
+	ReportedOverageCents   int                   `gorm:"not null;default:0" json:"reportedOverageCents"`
 	TopConsumerHint        string                `gorm:"type:text" json:"topConsumerHint,omitempty"`
 	GraceStartedAt         *time.Time            `json:"graceStartedAt,omitempty"`
 	GraceExpiresAt         *time.Time            `json:"graceExpiresAt,omitempty"`
