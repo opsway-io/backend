@@ -184,7 +184,7 @@ func NewGateway(
 		incidentSvc:    incidentSvc,
 		logger:         logger.WithField("component", "mcp_gateway"),
 		httpClient: &http.Client{
-			Timeout: 60 * time.Second,
+			Timeout: 120 * time.Second,
 		},
 	}
 }
