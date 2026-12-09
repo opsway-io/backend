@@ -108,7 +108,7 @@ func ComputeEnforcementTransition(
 	overUnits := math.Max(0, used-limit)
 	overageCents = estimateOverageCents(quotaKey, overUnits)
 
-	isPaid := plan == entities.PaymentPlanPro || plan == entities.PaymentPlanTeam || plan == entities.PaymentPlanEnterprise
+	isPaid := entities.IsPaidTier(entities.NormalizeTier(string(plan)))
 
 	// Paid plan with Pay-As-You-Go overages enabled stays unthrottled unless spend cap is hit.
 	if isPaid && allowOverage {
@@ -276,6 +276,7 @@ func (g *Guard) EvaluateTeam(ctx context.Context, teamID uint) ([]ProductEnforce
 
 	type evalTarget struct {
 		product entities.ProductSlug
+		tier    entities.EntitlementTier
 		quota   QuotaItem
 		topHint string
 	}
@@ -299,17 +300,17 @@ func (g *Guard) EvaluateTeam(ctx context.Context, teamID uint) ([]ProductEnforce
 	var targets []evalTarget
 	for _, q := range usageResp.Products.Monitoring.Quotas {
 		if q.Key == "monitors" {
-			targets = append(targets, evalTarget{entities.ProductMonitoring, q, topMonHint})
+			targets = append(targets, evalTarget{entities.ProductMonitoring, usageResp.Products.Monitoring.Tier, q, topMonHint})
 		}
 	}
 	for _, q := range usageResp.Products.LogSearch.Quotas {
-		targets = append(targets, evalTarget{entities.ProductLogSearch, q, topLogHint})
+		targets = append(targets, evalTarget{entities.ProductLogSearch, usageResp.Products.LogSearch.Tier, q, topLogHint})
 	}
 	for _, q := range usageResp.Products.ManagedAgent.Quotas {
-		targets = append(targets, evalTarget{entities.ProductManagedAgent, q, topAgentHint})
+		targets = append(targets, evalTarget{entities.ProductManagedAgent, usageResp.Products.ManagedAgent.Tier, q, topAgentHint})
 	}
 	for _, q := range usageResp.Products.Pantomath.Quotas {
-		targets = append(targets, evalTarget{entities.ProductPantomath, q, ""})
+		targets = append(targets, evalTarget{entities.ProductPantomath, usageResp.Products.Pantomath.Tier, q, ""})
 	}
 
 	summaries := make([]ProductEnforcementSummary, 0, len(targets))
@@ -330,7 +331,7 @@ func (g *Guard) EvaluateTeam(ctx context.Context, teamID uint) ([]ProductEnforce
 		}
 
 		nextState, graceStart, graceEnd, overageCents := ComputeEnforcementTransition(
-			team.PaymentPlan,
+			entities.PaymentPlan(t.tier),
 			team.AllowOverage,
 			team.OverageSpendCapCents,
 			t.quota.Key,
@@ -513,7 +514,14 @@ func (g *Guard) GetTeamMCPRateLimit(ctx context.Context, teamID uint) int {
 	if err := g.db.WithContext(ctx).Select("id, payment_plan").First(&team, teamID).Error; err != nil {
 		return 60
 	}
-	return team.GetMCPGatewayRateLimitPerMin()
+	best := entities.EntitlementTierFree
+	for _, prod := range entities.AllProducts() {
+		t := resolveTeamProductTier(ctx, g.db, &team, prod)
+		if entities.TierRank(t) > entities.TierRank(best) {
+			best = t
+		}
+	}
+	return entities.MCPGatewayRateLimitPerMin(best)
 }
 
 func (g *Guard) GetTeamTriggerRuleLimit(ctx context.Context, teamID uint) int {
@@ -521,7 +529,8 @@ func (g *Guard) GetTeamTriggerRuleLimit(ctx context.Context, teamID uint) int {
 	if err := g.db.WithContext(ctx).Select("id, payment_plan").First(&team, teamID).Error; err != nil {
 		return 3
 	}
-	return team.GetAgentTriggerRuleLimit()
+	agentTier := resolveTeamProductTier(ctx, g.db, &team, entities.ProductManagedAgent)
+	return entities.AgentTriggerRuleLimit(agentTier)
 }
 
 func (g *Guard) GetTeamPlanLimits(ctx context.Context, teamID uint) map[string]interface{} {
@@ -547,21 +556,27 @@ func buildTeamPlanLimits(
 	pantoTier entities.EntitlementTier,
 ) map[string]interface{} {
 	monitoringRetentionDays := team.EffectiveMonitoringRetentionDays(monTier)
+	highestTier := monTier
+	for _, candidate := range []entities.EntitlementTier{logTier, agentTier, pantoTier} {
+		if entities.TierRank(candidate) > entities.TierRank(highestTier) {
+			highestTier = candidate
+		}
+	}
 
 	return map[string]interface{}{
 		"plan":                        team.PaymentPlan,
 		"allowOverage":                team.AllowOverage,
-		"maxEntitlementTier":          team.MaxEntitlementTier(),
+		"maxEntitlementTier":          highestTier,
 		"maxMonitors":                 entities.DefaultMonthlyQuota(entities.ProductMonitoring, monTier),
 		"maxStatusPages":              entities.DefaultStatusPageLimit(monTier),
 		"maxHeartbeats":               entities.DefaultHeartbeatLimit(monTier),
-		"maxRepos":                    team.GetPantomathRepoLimit(),
+		"maxRepos":                    entities.PantomathRepoLimit(pantoTier),
 		"maxVectorChunks":             entities.MaxPantomathVectorChunksForTier(pantoTier),
-		"maxTokensPerRun":             team.GetAgentTokenLimitPerRun(),
-		"maxMonthlyTokens":            team.GetAgentMonthlyTokenLimit(),
-		"mcpRateLimitPerMin":          team.GetMCPGatewayRateLimitPerMin(),
-		"minMonitorFreqSecs":          team.GetMinMonitorFrequencySeconds(),
-		"maxMonitorSteps":             team.GetMaxMonitorSteps(),
+		"maxTokensPerRun":             entities.AgentTokenLimitPerRun(agentTier),
+		"maxMonthlyTokens":            entities.AgentMonthlyTokenLimit(agentTier),
+		"mcpRateLimitPerMin":          entities.MCPGatewayRateLimitPerMin(highestTier),
+		"minMonitorFreqSecs":          entities.MinMonitorFrequencySeconds(monTier),
+		"maxMonitorSteps":             entities.MaxMonitorSteps(monTier),
 		"logRetentionDays":            team.EffectiveLogRetentionDays(logTier),
 		"maxColdSpilloverBytesPerDay": entities.MaxLogColdSpilloverBytesPerDay(logTier),
 		"monitoringRetentionDays":     monitoringRetentionDays,

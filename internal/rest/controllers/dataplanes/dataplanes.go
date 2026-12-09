@@ -94,8 +94,19 @@ func (h *Handlers) PutTeamProductDataPlane(c hs.AuthenticatedContext) error {
 	if err := c.Bind(&req); err != nil {
 		return echo.ErrBadRequest
 	}
+	mode := entities.NormalizeDataPlaneMode(req.Mode)
+	if mode == entities.DataPlaneModeBYOCTunnel && h.BillingService != nil {
+		ctx := c.Request().Context()
+		isOwner := false
+		if h.PlatformService != nil {
+			isOwner, _ = h.PlatformService.IsPlatformOwner(ctx, c.UserID)
+		}
+		if !isOwner && !h.BillingService.HasEnterprisePlatform(ctx, teamID) {
+			return echo.NewHTTPError(http.StatusPaymentRequired, "BYOC Data Plane requires the Enterprise Platform add-on")
+		}
+	}
 	res, err := h.DataPlaneService.Configure(c.Request().Context(), teamID, product, dataplane.ConfigureInput{
-		Mode:        entities.NormalizeDataPlaneMode(req.Mode),
+		Mode:        mode,
 		DisplayName: req.DisplayName,
 		Region:      req.Region,
 	})

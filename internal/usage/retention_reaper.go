@@ -94,17 +94,14 @@ func ReapExpiredDataOnce(ctx context.Context, pgDB *gorm.DB, chDB *gorm.DB, logg
 
 func resolveTeamProductTier(ctx context.Context, db *gorm.DB, team *entities.Team, product entities.ProductSlug) entities.EntitlementTier {
 	if db == nil {
-		return team.MaxEntitlementTier()
+		return team.EffectiveProductTier(product)
 	}
 	if isPlatformAdminTeam(ctx, db, team.ID) {
-		return entities.EntitlementTierEnterprise
+		return entities.EntitlementTierScale
 	}
-	tier := team.MaxEntitlementTier()
 	var ent entities.TeamEntitlement
 	if err := db.WithContext(ctx).Where("team_id = ? AND product = ?", team.ID, product).First(&ent).Error; err == nil {
-		if entities.TierRank(ent.Tier) > entities.TierRank(tier) {
-			tier = entities.NormalizeTier(string(ent.Tier))
-		}
+		return entities.NormalizeProductTier(string(ent.Tier))
 	}
-	return tier
+	return team.EffectiveProductTier(product)
 }

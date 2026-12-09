@@ -15,41 +15,43 @@ import (
 
 const PantomathDowngradeGracePeriod = 7 * 24 * time.Hour
 
-// SyncPlanEntitlements updates all team_entitlements rows (and clears pay-as-you-go on Free)
-// whenever a team upgrades or downgrades its Stripe subscription.
+// SyncPlanEntitlements ensures all product entitlement rows exist (without overwriting
+// per-product tiers managed by BillingService.SyncSubscriptionFromStripe), disables
+// pay-as-you-go overages when no paid product remains, and re-evaluates quotas.
 func (g *Guard) SyncPlanEntitlements(ctx context.Context, team *entities.Team) error {
 	if g == nil || g.db == nil || team == nil {
 		return nil
 	}
-	targetTier := team.MaxEntitlementTier()
-	products := []entities.ProductSlug{
-		entities.ProductMonitoring,
-		entities.ProductLogSearch,
-		entities.ProductPantomath,
-		entities.ProductManagedAgent,
-	}
-	for _, prod := range products {
-		quota := entities.DefaultMonthlyQuota(prod, targetTier)
-		row := entities.TeamEntitlement{
-			TeamID:       team.ID,
-			Product:      prod,
-			Tier:         targetTier,
-			Enabled:      true,
-			MonthlyQuota: quota,
-		}
-		if err := g.db.WithContext(ctx).Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "team_id"}, {Name: "product"}},
-			DoUpdates: clause.Assignments(map[string]interface{}{
-				"tier":          targetTier,
-				"monthly_quota": quota,
-				"updated_at":    time.Now().UTC(),
-			}),
-		}).Create(&row).Error; err != nil && g.logger != nil {
-			g.logger.WithError(err).Warn("failed to sync team entitlement on plan change")
+	var existing []entities.TeamEntitlement
+	_ = g.db.WithContext(ctx).Where("team_id = ?", team.ID).Find(&existing).Error
+	existingByProd := make(map[entities.ProductSlug]entities.TeamEntitlement, len(existing))
+	hasAnyPaid := entities.IsPaidTier(entities.NormalizeTier(string(team.PaymentPlan)))
+	for _, e := range existing {
+		existingByProd[e.Product] = e
+		if entities.IsPaidTier(e.Tier) {
+			hasAnyPaid = true
 		}
 	}
 
-	if team.PaymentPlan == entities.PaymentPlanFree && team.AllowOverage {
+	for _, prod := range entities.AllProducts() {
+		if _, ok := existingByProd[prod]; ok {
+			continue
+		}
+		quota := entities.DefaultMonthlyQuota(prod, entities.EntitlementTierFree)
+		row := entities.TeamEntitlement{
+			TeamID:       team.ID,
+			Product:      prod,
+			Tier:         entities.EntitlementTierFree,
+			Source:       entities.EntitlementSourceProduct,
+			Enabled:      true,
+			MonthlyQuota: quota,
+		}
+		if err := g.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil && g.logger != nil {
+			g.logger.WithError(err).Warn("failed to initialize team entitlement on plan change")
+		}
+	}
+
+	if !hasAnyPaid && team.AllowOverage {
 		_ = g.db.WithContext(ctx).Model(&entities.Team{}).Where("id = ?", team.ID).Updates(map[string]interface{}{
 			"allow_overage":           false,
 			"overage_spend_cap_cents": nil,
@@ -177,9 +179,10 @@ func (g *Guard) ReconcilePantomathLifecycle(
 		return nil, lifecycleByProduct
 	}
 
-	team := entities.Team{PaymentPlan: plan}
-	maxProducts := entities.DefaultMonthlyQuota(entities.ProductPantomath, team.MaxEntitlementTier())
-	isPaidOverage := allowOverage && (plan == entities.PaymentPlanPro || plan == entities.PaymentPlanTeam || plan == entities.PaymentPlanEnterprise)
+	team := entities.Team{ID: teamID, PaymentPlan: plan}
+	pantoTier := resolveTeamProductTier(ctx, g.db, &team, entities.ProductPantomath)
+	maxProducts := entities.DefaultMonthlyQuota(entities.ProductPantomath, pantoTier)
+	isPaidOverage := allowOverage && entities.IsPaidTier(pantoTier)
 
 	// Within limit (or Enterprise / paid overage): restore any SCHEDULED_DELETE products back to ACTIVE.
 	if maxProducts < 0 || isPaidOverage || len(allProducts) <= maxProducts {
@@ -260,8 +263,9 @@ func (g *Guard) CanAddPantomathProduct(ctx context.Context, teamID uint, product
 	if err := g.db.WithContext(ctx).Select("id, payment_plan, allow_overage").First(&team, teamID).Error; err != nil {
 		return true, 0, -1
 	}
-	maxProducts = entities.DefaultMonthlyQuota(entities.ProductPantomath, team.MaxEntitlementTier())
-	isPaidOverage := team.AllowOverage && (team.PaymentPlan == entities.PaymentPlanPro || team.PaymentPlan == entities.PaymentPlanTeam || team.PaymentPlan == entities.PaymentPlanEnterprise)
+	pantoTier := resolveTeamProductTier(ctx, g.db, &team, entities.ProductPantomath)
+	maxProducts = entities.DefaultMonthlyQuota(entities.ProductPantomath, pantoTier)
+	isPaidOverage := team.AllowOverage && entities.IsPaidTier(pantoTier)
 
 	var rows []entities.PantomathProductLifecycle
 	g.db.WithContext(ctx).Where("team_id = ? AND status != ?", teamID, entities.PantomathStatusDeleted).Find(&rows)
@@ -307,7 +311,8 @@ func (g *Guard) SetActivePantomathProduct(ctx context.Context, teamID uint, prod
 	if err := g.db.WithContext(ctx).First(&team, teamID).Error; err != nil {
 		return err
 	}
-	maxProducts := entities.DefaultMonthlyQuota(entities.ProductPantomath, team.MaxEntitlementTier())
+	pantoTier := resolveTeamProductTier(ctx, g.db, &team, entities.ProductPantomath)
+	maxProducts := entities.DefaultMonthlyQuota(entities.ProductPantomath, pantoTier)
 
 	var rows []entities.PantomathProductLifecycle
 	g.db.WithContext(ctx).Where("team_id = ? AND status != ?", teamID, entities.PantomathStatusDeleted).Find(&rows)

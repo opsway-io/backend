@@ -22,22 +22,26 @@ type EntitlementTier string
 const (
 	EntitlementTierFree       EntitlementTier = "FREE"
 	EntitlementTierPro        EntitlementTier = "PRO"
+	EntitlementTierScale      EntitlementTier = "SCALE"
 	EntitlementTierEnterprise EntitlementTier = "ENTERPRISE"
 )
 
 type EntitlementSource string
 
 const (
-	EntitlementSourceSuite EntitlementSource = "SUITE"
-	EntitlementSourceAddon EntitlementSource = "ADDON"
+	EntitlementSourceProduct EntitlementSource = "PRODUCT"
+	EntitlementSourceSuite   EntitlementSource = "SUITE"
+	EntitlementSourceAddon   EntitlementSource = "ADDON"
 )
 
-// NormalizeTier maps legacy ("TEAM") and canonical ("FREE", "PRO", "ENTERPRISE")
+// NormalizeTier maps legacy ("TEAM") and canonical ("FREE", "PRO", "SCALE", "ENTERPRISE")
 // tier strings into a valid EntitlementTier.
 func NormalizeTier(raw string) EntitlementTier {
 	switch strings.ToUpper(strings.TrimSpace(raw)) {
 	case "ENTERPRISE":
 		return EntitlementTierEnterprise
+	case "SCALE":
+		return EntitlementTierScale
 	case "PRO", "TEAM":
 		return EntitlementTierPro
 	default:
@@ -45,16 +49,34 @@ func NormalizeTier(raw string) EntitlementTier {
 	}
 }
 
-// TierRank returns a numeric ordering for comparing tiers (FREE < PRO < ENTERPRISE).
+// NormalizeProductTier maps a per-product tier string into one of FREE, PRO, or SCALE.
+// Legacy "ENTERPRISE" product tiers map cleanly to SCALE.
+func NormalizeProductTier(raw string) EntitlementTier {
+	switch NormalizeTier(raw) {
+	case EntitlementTierScale, EntitlementTierEnterprise:
+		return EntitlementTierScale
+	case EntitlementTierPro:
+		return EntitlementTierPro
+	default:
+		return EntitlementTierFree
+	}
+}
+
+// TierRank returns a numeric ordering for comparing tiers (FREE < PRO < SCALE/ENTERPRISE).
 func TierRank(t EntitlementTier) int {
 	switch NormalizeTier(string(t)) {
-	case EntitlementTierEnterprise:
+	case EntitlementTierScale, EntitlementTierEnterprise:
 		return 2
 	case EntitlementTierPro:
 		return 1
 	default:
 		return 0
 	}
+}
+
+// IsPaidTier returns true for any tier above FREE.
+func IsPaidTier(t EntitlementTier) bool {
+	return TierRank(t) > 0
 }
 
 type TeamEntitlement struct {
@@ -76,77 +98,187 @@ func (TeamEntitlement) TableName() string {
 	return "team_entitlements"
 }
 
-func DefaultTeamMemberLimit(tier EntitlementTier) int {
-	switch NormalizeTier(string(tier)) {
-	case EntitlementTierPro:
-		return 5
-	case EntitlementTierEnterprise:
-		return -1
-	default:
-		return 3
-	}
+// DefaultTeamMemberLimit returns -1 (unlimited team members on all plans).
+func DefaultTeamMemberLimit(_ EntitlementTier) int {
+	return -1
 }
 
 func DefaultStatusPageLimit(tier EntitlementTier) int {
-	switch NormalizeTier(string(tier)) {
+	switch NormalizeProductTier(string(tier)) {
 	case EntitlementTierPro:
 		return 5
-	case EntitlementTierEnterprise:
-		return -1
+	case EntitlementTierScale:
+		return 25
 	default:
 		return 1
 	}
 }
 
 func DefaultHeartbeatLimit(tier EntitlementTier) int {
-	switch NormalizeTier(string(tier)) {
+	switch NormalizeProductTier(string(tier)) {
 	case EntitlementTierPro:
 		return 50
-	case EntitlementTierEnterprise:
-		return -1
+	case EntitlementTierScale:
+		return 250
 	default:
 		return 5
 	}
 }
 
+func DefaultEscalationPolicyLimit(tier EntitlementTier) int {
+	switch NormalizeProductTier(string(tier)) {
+	case EntitlementTierPro:
+		return 5
+	case EntitlementTierScale:
+		return 25
+	default:
+		return 1
+	}
+}
+
+func MinMonitorFrequencySeconds(tier EntitlementTier) uint64 {
+	switch NormalizeProductTier(string(tier)) {
+	case EntitlementTierPro:
+		return 30
+	case EntitlementTierScale:
+		return 10
+	default:
+		return 60
+	}
+}
+
+func MaxMonitorSteps(tier EntitlementTier) int {
+	switch NormalizeProductTier(string(tier)) {
+	case EntitlementTierPro:
+		return 10
+	case EntitlementTierScale:
+		return 25
+	default:
+		return 3
+	}
+}
+
+func AgentTokenLimitPerRun(tier EntitlementTier) int {
+	switch NormalizeProductTier(string(tier)) {
+	case EntitlementTierPro:
+		return 100000
+	case EntitlementTierScale:
+		return 250000
+	default:
+		return 32000
+	}
+}
+
+func AgentMonthlyTokenLimit(tier EntitlementTier) int {
+	switch NormalizeProductTier(string(tier)) {
+	case EntitlementTierPro:
+		return 2000000
+	case EntitlementTierScale:
+		return 20000000
+	default:
+		return 100000
+	}
+}
+
+func AgentTriggerRuleLimit(tier EntitlementTier) int {
+	switch NormalizeProductTier(string(tier)) {
+	case EntitlementTierPro:
+		return 25
+	case EntitlementTierScale:
+		return 100
+	default:
+		return 3
+	}
+}
+
+func MaxConcurrentInvestigations(tier EntitlementTier) int {
+	switch NormalizeProductTier(string(tier)) {
+	case EntitlementTierPro:
+		return 3
+	case EntitlementTierScale:
+		return 10
+	default:
+		return 1
+	}
+}
+
+func MCPGatewayRateLimitPerMin(tier EntitlementTier) int {
+	switch NormalizeProductTier(string(tier)) {
+	case EntitlementTierPro:
+		return 300
+	case EntitlementTierScale:
+		return 1000
+	default:
+		return 60
+	}
+}
+
+func PantomathRepoLimit(tier EntitlementTier) int {
+	switch NormalizeProductTier(string(tier)) {
+	case EntitlementTierPro:
+		return 25
+	case EntitlementTierScale:
+		return 150
+	default:
+		return 3
+	}
+}
+
+func PantomathVectorChunkLimit(tier EntitlementTier) int {
+	switch NormalizeProductTier(string(tier)) {
+	case EntitlementTierPro:
+		return 250000
+	case EntitlementTierScale:
+		return 2000000
+	default:
+		return 25000
+	}
+}
+
 func DefaultMonthlyQuota(product ProductSlug, tier EntitlementTier) int {
+	norm := NormalizeProductTier(string(tier))
 	switch product {
 	case ProductMonitoring:
-		switch tier {
+		switch norm {
 		case EntitlementTierFree:
 			return 5
 		case EntitlementTierPro:
 			return 50
-		case EntitlementTierEnterprise:
-			return -1
+		case EntitlementTierScale:
+			return 250
 		}
 	case ProductLogSearch:
-		switch tier {
+		switch norm {
 		case EntitlementTierFree:
 			return 1 // 1 GB / month
 		case EntitlementTierPro:
 			return 50 // 50 GB / month
-		case EntitlementTierEnterprise:
-			return -1
+		case EntitlementTierScale:
+			return 500 // 500 GB / month (Managed SaaS; unlimited on BYOC)
 		}
 	case ProductManagedAgent:
-		switch tier {
+		switch norm {
 		case EntitlementTierFree:
-			return 3 // 3 trial investigations
+			return 3 // 3 trial investigations / month
 		case EntitlementTierPro:
 			return 30 // 30 managed investigations / month
-		case EntitlementTierEnterprise:
-			return 500
+		case EntitlementTierScale:
+			return 250 // 250 managed investigations / month
 		}
 	case ProductPantomath:
-		switch tier {
+		switch norm {
 		case EntitlementTierFree:
-			return 1
+			return 1 // 1 indexed project
 		case EntitlementTierPro:
-			return 5
-		case EntitlementTierEnterprise:
+			return 5 // 5 indexed projects
+		case EntitlementTierScale:
+			return 25 // 25 indexed projects (Managed SaaS; unlimited on BYOC)
+		}
+	case ProductPlatform:
+		if NormalizeTier(string(tier)) == EntitlementTierEnterprise {
 			return -1
 		}
+		return 0
 	}
 	return 0
 }

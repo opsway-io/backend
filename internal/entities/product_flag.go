@@ -52,6 +52,12 @@ func IsValidProduct(p ProductSlug) bool {
 	return false
 }
 
+// IsBillableProduct returns true for the 4 standalone Opsway products plus the
+// workspace-level Enterprise Platform add-on ("platform").
+func IsBillableProduct(p ProductSlug) bool {
+	return IsValidProduct(p) || p == ProductPlatform
+}
+
 func IsValidVisibility(v ProductVisibility) bool {
 	switch v {
 	case ProductVisibilityDisabled,

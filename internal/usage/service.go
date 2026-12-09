@@ -712,21 +712,16 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 			return entities.TeamEntitlement{
 				TeamID:       teamID,
 				Product:      p,
-				Tier:         entities.EntitlementTierEnterprise,
+				Tier:         entities.EntitlementTierScale,
 				Enabled:      true,
-				MonthlyQuota: entities.DefaultMonthlyQuota(p, entities.EntitlementTierEnterprise),
+				MonthlyQuota: entities.DefaultMonthlyQuota(p, entities.EntitlementTierScale),
 			}
 		}
 		if e, ok := entMap[p]; ok {
+			e.Tier = entities.NormalizeProductTier(string(e.Tier))
 			return e
 		}
-		tier := entities.EntitlementTierFree
-		switch team.PaymentPlan {
-		case entities.PaymentPlanPro, entities.PaymentPlanTeam:
-			tier = entities.EntitlementTierPro
-		case entities.PaymentPlanEnterprise:
-			tier = entities.EntitlementTierEnterprise
-		}
+		tier := entities.NormalizeProductTier(string(team.PaymentPlan))
 		return entities.TeamEntitlement{
 			TeamID:       teamID,
 			Product:      p,
@@ -1158,26 +1153,29 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 		return topMonitors[i].Probes > topMonitors[j].Probes
 	})
 
-	// 9. Assemble quotas
-	monitorLimit := float64(team.GetMonitorLimit())
-	statusPageLimit := float64(team.GetStatusPageLimit())
-	escalationLimit := float64(escalationPolicyLimit(team.PaymentPlan))
-	seatLimit := float64(team.GetTeamMemberLimit())
+	// 9. Assemble quotas (strictly per-product entitlement tiers; unlimited team seats)
+	monitorLimit := float64(entities.DefaultMonthlyQuota(entities.ProductMonitoring, monEnt.Tier))
+	statusPageLimit := float64(entities.DefaultStatusPageLimit(monEnt.Tier))
+	escalationLimit := float64(entities.DefaultEscalationPolicyLimit(monEnt.Tier))
+	seatLimit := float64(entities.DefaultTeamMemberLimit(entities.EntitlementTierFree))
 
 	agentUsed := float64(managedRuns)
 	if float64(agentEnt.CurrentUsage) > agentUsed {
 		agentUsed = float64(agentEnt.CurrentUsage)
 	}
-	agentLimit := float64(agentEnt.MonthlyQuota)
-	if agentLimit == 0 {
-		agentLimit = float64(team.GetManagedInvestigationLimit())
+	agentLimit := float64(entities.DefaultMonthlyQuota(entities.ProductManagedAgent, agentEnt.Tier))
+	if agentEnt.MonthlyQuota != 0 {
+		agentLimit = float64(agentEnt.MonthlyQuota)
 	}
 
 	logUsedGB := float64(logEnt.CurrentUsage)
 	if liveLogIngestionGB > logUsedGB {
 		logUsedGB = liveLogIngestionGB
 	}
-	logLimitGB := float64(logEnt.MonthlyQuota)
+	logLimitGB := float64(entities.DefaultMonthlyQuota(entities.ProductLogSearch, logEnt.Tier))
+	if logEnt.MonthlyQuota != 0 {
+		logLimitGB = float64(logEnt.MonthlyQuota)
+	}
 	activeLogServices := int64(len(logServiceSet))
 	if liveLogActiveServices > activeLogServices {
 		activeLogServices = liveLogActiveServices
@@ -1190,7 +1188,10 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	if float64(pantoEnt.CurrentUsage) > pantoUsed {
 		pantoUsed = float64(pantoEnt.CurrentUsage)
 	}
-	pantoLimit := float64(pantoEnt.MonthlyQuota)
+	pantoLimit := float64(entities.DefaultMonthlyQuota(entities.ProductPantomath, pantoEnt.Tier))
+	if pantoEnt.MonthlyQuota != 0 {
+		pantoLimit = float64(pantoEnt.MonthlyQuota)
+	}
 	pantoRepos := linkedRepos
 	if livePantoRepos > pantoRepos {
 		pantoRepos = livePantoRepos
@@ -1200,7 +1201,15 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 		pantoTotalQueries = pantoQueries
 	}
 
-	isPaid := team.PaymentPlan == entities.PaymentPlanPro || team.PaymentPlan == entities.PaymentPlanTeam || team.PaymentPlan == entities.PaymentPlanEnterprise
+	hasAnyPaidProduct := entities.IsPaidTier(monEnt.Tier) ||
+		entities.IsPaidTier(logEnt.Tier) ||
+		entities.IsPaidTier(agentEnt.Tier) ||
+		entities.IsPaidTier(pantoEnt.Tier) ||
+		entities.IsPaidTier(entities.NormalizeTier(string(team.PaymentPlan)))
+	if platEnt, ok := entMap[entities.ProductPlatform]; ok && entities.IsPaidTier(platEnt.Tier) && platEnt.Enabled {
+		hasAnyPaidProduct = true
+	}
+
 	cycleStart := cycle.Start.Format("2006-01-02")
 	var storedStates []entities.QuotaNotificationState
 	s.db.WithContext(ctx).
@@ -1211,9 +1220,9 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 		graceByKey[string(storedStates[i].Product)+":"+storedStates[i].QuotaKey] = storedStates[i].GraceStartedAt
 	}
 
-	buildEnforcement := func(prod entities.ProductSlug, q QuotaItem, hint string) ProductEnforcementSummary {
+	buildEnforcement := func(prod entities.ProductSlug, prodTier entities.EntitlementTier, q QuotaItem, hint string) ProductEnforcementSummary {
 		st, _, gEnd, overCents := ComputeEnforcementTransition(
-			team.PaymentPlan, team.AllowOverage, team.OverageSpendCapCents,
+			entities.PaymentPlan(prodTier), team.AllowOverage, team.OverageSpendCapCents,
 			q.Key, q.Used, q.Limit, graceByKey[string(prod)+":"+q.Key], now,
 		)
 		var gHours *int
@@ -1244,24 +1253,24 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	monQuota := buildQuotaItem("monitors", "Active Monitors", float64(monitorCount), monitorLimit, "monitors", nil)
 	logQuota := buildQuotaItem("ingestion_gb", "Log Ingestion", logUsedGB, logLimitGB, "GB", projectMonthlyUsage(logUsedGB, cycle))
 	agentQuota := buildQuotaItem("managed_investigations", "Managed AI Investigations", agentUsed, agentLimit, "runs", projectMonthlyUsage(agentUsed, cycle))
-	agentTokenQuota := buildQuotaItem("monthly_tokens", "Monthly LLM Tokens", float64(agg.TotalTokens), float64(team.GetAgentMonthlyTokenLimit()), "tokens", projectMonthlyUsage(float64(agg.TotalTokens), cycle))
-	agentTriggerQuota := buildQuotaItem("trigger_rules", "Active Trigger Rules", float64(activeTriggerRules), float64(team.GetAgentTriggerRuleLimit()), "rules", nil)
-	pantoQuota := buildQuotaItem("indexed_products", "Indexed Products", pantoUsed, pantoLimit, "products", nil)
-	pantoRepoQuota := buildQuotaItem("indexed_repos", "Indexed Repositories", float64(pantoRepos), float64(team.GetPantomathRepoLimit()), "repos", nil)
-	pantoChunkQuota := buildQuotaItem("vector_chunks", "Graph Vector Chunks", float64(pantoVectorChunks), float64(team.GetPantomathVectorChunkLimit()), "chunks", nil)
+	agentTokenQuota := buildQuotaItem("monthly_tokens", "Monthly LLM Tokens", float64(agg.TotalTokens), float64(entities.AgentMonthlyTokenLimit(agentEnt.Tier)), "tokens", projectMonthlyUsage(float64(agg.TotalTokens), cycle))
+	agentTriggerQuota := buildQuotaItem("trigger_rules", "Active Trigger Rules", float64(activeTriggerRules), float64(entities.AgentTriggerRuleLimit(agentEnt.Tier)), "rules", nil)
+	pantoQuota := buildQuotaItem("indexed_products", "Indexed Projects", pantoUsed, pantoLimit, "projects", nil)
+	pantoRepoQuota := buildQuotaItem("indexed_repos", "Indexed Repositories", float64(pantoRepos), float64(entities.PantomathRepoLimit(pantoEnt.Tier)), "repos", nil)
+	pantoChunkQuota := buildQuotaItem("vector_chunks", "Graph Vector Chunks", float64(pantoVectorChunks), float64(entities.PantomathVectorChunkLimit(pantoEnt.Tier)), "chunks", nil)
 
 	topLogHint := ""
 	if len(topLogServices) > 0 {
 		topLogHint = fmt.Sprintf("Top service: %s (%.1f%%)", topLogServices[0].ServiceName, topLogServices[0].SharePct)
 	}
 	enforcement := []ProductEnforcementSummary{
-		buildEnforcement(entities.ProductMonitoring, monQuota, ""),
-		buildEnforcement(entities.ProductLogSearch, logQuota, topLogHint),
-		buildEnforcement(entities.ProductManagedAgent, agentQuota, ""),
-		buildEnforcement(entities.ProductManagedAgent, agentTokenQuota, ""),
-		buildEnforcement(entities.ProductPantomath, pantoQuota, ""),
-		buildEnforcement(entities.ProductPantomath, pantoRepoQuota, ""),
-		buildEnforcement(entities.ProductPantomath, pantoChunkQuota, ""),
+		buildEnforcement(entities.ProductMonitoring, monEnt.Tier, monQuota, ""),
+		buildEnforcement(entities.ProductLogSearch, logEnt.Tier, logQuota, topLogHint),
+		buildEnforcement(entities.ProductManagedAgent, agentEnt.Tier, agentQuota, ""),
+		buildEnforcement(entities.ProductManagedAgent, agentEnt.Tier, agentTokenQuota, ""),
+		buildEnforcement(entities.ProductPantomath, pantoEnt.Tier, pantoQuota, ""),
+		buildEnforcement(entities.ProductPantomath, pantoEnt.Tier, pantoRepoQuota, ""),
+		buildEnforcement(entities.ProductPantomath, pantoEnt.Tier, pantoChunkQuota, ""),
 	}
 	totalOverageCents := 0
 	for _, e := range enforcement {
@@ -1278,7 +1287,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 			AllowOverage:          team.AllowOverage,
 			OverageSpendCapCents:  team.OverageSpendCapCents,
 			EstimatedOverageCents: totalOverageCents,
-			Eligible:              isPaid,
+			Eligible:              hasAnyPaidProduct,
 		},
 		Enforcement: enforcement,
 		Products: ProductsUsage{
@@ -1378,9 +1387,12 @@ func (s *serviceImpl) UpdateOverageSettings(
 	if err := s.db.WithContext(ctx).First(&team, teamID).Error; err != nil {
 		return nil, err
 	}
-	isPaid := team.PaymentPlan == entities.PaymentPlanPro || team.PaymentPlan == entities.PaymentPlanTeam || team.PaymentPlan == entities.PaymentPlanEnterprise
+	if s.db.Migrator().HasTable(&entities.TeamEntitlement{}) {
+		_ = s.db.WithContext(ctx).Where("team_id = ?", teamID).Find(&team.Entitlements).Error
+	}
+	isPaid := team.HasPaidProduct() || isPlatformAdminTeam(ctx, s.db, teamID)
 	if allowOverage && !isPaid {
-		return nil, fmt.Errorf("pay-as-you-go overages require a Team or Enterprise plan")
+		return nil, fmt.Errorf("pay-as-you-go overages require at least one paid product plan (Pro or Scale)")
 	}
 	if spendCapCents != nil && *spendCapCents <= 0 {
 		spendCapCents = nil
@@ -1517,16 +1529,13 @@ func (s *serviceImpl) UpdateLogSettings(ctx context.Context, teamID uint, input 
 
 func (s *serviceImpl) resolveProductTier(ctx context.Context, team *entities.Team, product entities.ProductSlug) entities.EntitlementTier {
 	if isPlatformAdminTeam(ctx, s.db, team.ID) {
-		return entities.EntitlementTierEnterprise
+		return entities.EntitlementTierScale
 	}
-	tier := team.MaxEntitlementTier()
 	var ent entities.TeamEntitlement
 	if err := s.db.WithContext(ctx).Where("team_id = ? AND product = ?", team.ID, product).First(&ent).Error; err == nil {
-		if entities.TierRank(ent.Tier) > entities.TierRank(tier) {
-			tier = entities.NormalizeTier(string(ent.Tier))
-		}
+		return entities.NormalizeProductTier(string(ent.Tier))
 	}
-	return tier
+	return team.EffectiveProductTier(product)
 }
 
 func buildRetentionSettingsResponse(

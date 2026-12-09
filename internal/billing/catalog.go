@@ -8,14 +8,17 @@ import (
 )
 
 type CatalogPlanLimits struct {
-	TeamMembers         int `json:"teamMembers"`
-	Monitors            int `json:"monitors"`
-	StatusPages         int `json:"statusPages"`
-	LogSearchGB         int `json:"logSearchGb"`
-	ManagedAgentRuns    int `json:"managedAgentRuns"`
-	PantomathRepos      int `json:"pantomathRepos"`
+	TeamMembers      int `json:"teamMembers"`
+	Monitors         int `json:"monitors"`
+	StatusPages      int `json:"statusPages"`
+	LogSearchGB      int `json:"logSearchGb"`
+	ManagedAgentRuns int `json:"managedAgentRuns"`
+	PantomathRepos   int `json:"pantomathRepos"`
 }
 
+// CatalogSuitePlan is retained for backwards JSON compatibility.
+// Opsway uses purely per-product plans (Addons) plus the workspace-level
+// EnterprisePlatform add-on.
 type CatalogSuitePlan struct {
 	ID          entities.EntitlementTier `json:"id"`
 	Name        string                   `json:"name"`
@@ -37,6 +40,9 @@ type CatalogAddonTier struct {
 	LookupKey    string                   `json:"lookupKey"`
 	MonthlyQuota int                      `json:"monthlyQuota"`
 	QuotaUnit    string                   `json:"quotaUnit"`
+	Summary      string                   `json:"summary,omitempty"`
+	OverageRate  string                   `json:"overageRate,omitempty"`
+	Features     []string                 `json:"features,omitempty"`
 }
 
 type CatalogProductAddon struct {
@@ -47,95 +53,34 @@ type CatalogProductAddon struct {
 	Tiers       []CatalogAddonTier   `json:"tiers"`
 }
 
+type CatalogEnterprisePlatform struct {
+	Product     entities.ProductSlug     `json:"product"`
+	Tier        entities.EntitlementTier `json:"tier"`
+	Name        string                   `json:"name"`
+	Description string                   `json:"description"`
+	Price       int64                    `json:"price"`
+	Currency    string                   `json:"currency"`
+	Interval    string                   `json:"interval"`
+	LookupKey   string                   `json:"lookupKey"`
+	Features    []string                 `json:"features"`
+}
+
 type BillingCatalog struct {
-	Currency string                `json:"currency"`
-	Plans    []CatalogSuitePlan    `json:"plans"`
-	Addons   []CatalogProductAddon `json:"addons"`
+	Currency           string                     `json:"currency"`
+	UnlimitedSeats     bool                       `json:"unlimitedSeats"`
+	Plans              []CatalogSuitePlan         `json:"plans"`
+	Addons             []CatalogProductAddon      `json:"addons"`
+	EnterprisePlatform *CatalogEnterprisePlatform `json:"enterprisePlatform,omitempty"`
 }
 
 // DefaultBillingCatalog returns the single source of truth for Opsway's
-// EUR suite plans and modular product add-ons.
+// product-first EUR plans (Free / Pro / Scale per product, unlimited team members)
+// and the workspace-level Enterprise Platform add-on.
 func DefaultBillingCatalog() BillingCatalog {
 	return BillingCatalog{
-		Currency: "eur",
-		Plans: []CatalogSuitePlan{
-			{
-				ID:          entities.EntitlementTierFree,
-				Name:        "Free",
-				Description: "For small teams & standalone product trials",
-				Price:       0,
-				Currency:    "eur",
-				Interval:    "month",
-				LookupKey:   "free",
-				Features: []string{
-					"Up to 3 team members",
-					"5 monitors & 1 status page",
-					"1 GB / month Log Search",
-					"3 Managed AI investigations / mo",
-					"1 Agent Context repository",
-					"Unified MCP Gateway & BYOA",
-				},
-				Limits: CatalogPlanLimits{
-					TeamMembers:      entities.DefaultTeamMemberLimit(entities.EntitlementTierFree),
-					Monitors:         entities.DefaultMonthlyQuota(entities.ProductMonitoring, entities.EntitlementTierFree),
-					StatusPages:      entities.DefaultStatusPageLimit(entities.EntitlementTierFree),
-					LogSearchGB:      entities.DefaultMonthlyQuota(entities.ProductLogSearch, entities.EntitlementTierFree),
-					ManagedAgentRuns: entities.DefaultMonthlyQuota(entities.ProductManagedAgent, entities.EntitlementTierFree),
-					PantomathRepos:   entities.DefaultMonthlyQuota(entities.ProductPantomath, entities.EntitlementTierFree),
-				},
-			},
-			{
-				ID:          entities.EntitlementTierPro,
-				Name:        "Pro",
-				Description: "For growing engineering teams",
-				Price:       20,
-				Currency:    "eur",
-				Interval:    "month",
-				LookupKey:   "pro",
-				Highlighted: true,
-				Features: []string{
-					"Up to 5 team members",
-					"50 monitors & 5 status pages",
-					"50 GB / month Log Search",
-					"30 Managed AI investigations / mo",
-					"5 Agent Context repositories",
-					"Pay-as-you-go overage protection & 1-click remediation",
-				},
-				Limits: CatalogPlanLimits{
-					TeamMembers:      entities.DefaultTeamMemberLimit(entities.EntitlementTierPro),
-					Monitors:         entities.DefaultMonthlyQuota(entities.ProductMonitoring, entities.EntitlementTierPro),
-					StatusPages:      entities.DefaultStatusPageLimit(entities.EntitlementTierPro),
-					LogSearchGB:      entities.DefaultMonthlyQuota(entities.ProductLogSearch, entities.EntitlementTierPro),
-					ManagedAgentRuns: entities.DefaultMonthlyQuota(entities.ProductManagedAgent, entities.EntitlementTierPro),
-					PantomathRepos:   entities.DefaultMonthlyQuota(entities.ProductPantomath, entities.EntitlementTierPro),
-				},
-			},
-			{
-				ID:          entities.EntitlementTierEnterprise,
-				Name:        "Enterprise",
-				Description: "For organizations running full-suite operations",
-				Price:       100,
-				Currency:    "eur",
-				Interval:    "month",
-				LookupKey:   "enterprise",
-				Features: []string{
-					"Unlimited team members",
-					"Unlimited monitors & status pages",
-					"Unlimited Log Search ingestion",
-					"500 Managed AI investigations / mo",
-					"Unlimited Agent Context repositories",
-					"Autonomous auto-remediation & priority 24/7 support",
-				},
-				Limits: CatalogPlanLimits{
-					TeamMembers:      entities.DefaultTeamMemberLimit(entities.EntitlementTierEnterprise),
-					Monitors:         entities.DefaultMonthlyQuota(entities.ProductMonitoring, entities.EntitlementTierEnterprise),
-					StatusPages:      entities.DefaultStatusPageLimit(entities.EntitlementTierEnterprise),
-					LogSearchGB:      entities.DefaultMonthlyQuota(entities.ProductLogSearch, entities.EntitlementTierEnterprise),
-					ManagedAgentRuns: entities.DefaultMonthlyQuota(entities.ProductManagedAgent, entities.EntitlementTierEnterprise),
-					PantomathRepos:   entities.DefaultMonthlyQuota(entities.ProductPantomath, entities.EntitlementTierEnterprise),
-				},
-			},
-		},
+		Currency:       "eur",
+		UnlimitedSeats: true,
+		Plans:          []CatalogSuitePlan{},
 		Addons: []CatalogProductAddon{
 			{
 				Product:     entities.ProductMonitoring,
@@ -144,6 +89,22 @@ func DefaultBillingCatalog() BillingCatalog {
 				Subdomain:   "https://monitoring.opsway.eu",
 				Tiers: []CatalogAddonTier{
 					{
+						Tier:         entities.EntitlementTierFree,
+						Name:         "Monitoring Free",
+						Price:        0,
+						Currency:     "eur",
+						LookupKey:    "addon_monitoring_free",
+						MonthlyQuota: entities.DefaultMonthlyQuota(entities.ProductMonitoring, entities.EntitlementTierFree),
+						QuotaUnit:    "monitors",
+						Summary:      "5 monitors · 1 status page · 60s checks · 7d retention",
+						Features: []string{
+							"5 monitors & 5 heartbeats",
+							"1 status page & 1 escalation policy",
+							"60s minimum check interval (3 steps)",
+							"7-day check history retention",
+						},
+					},
+					{
 						Tier:         entities.EntitlementTierPro,
 						Name:         "Monitoring Pro",
 						Price:        9,
@@ -151,15 +112,31 @@ func DefaultBillingCatalog() BillingCatalog {
 						LookupKey:    "addon_monitoring_pro",
 						MonthlyQuota: entities.DefaultMonthlyQuota(entities.ProductMonitoring, entities.EntitlementTierPro),
 						QuotaUnit:    "monitors",
+						Summary:      "50 monitors · 5 status pages · 30s checks · 30d retention",
+						OverageRate:  "€1.00 / extra monitor",
+						Features: []string{
+							"50 monitors & 50 heartbeats",
+							"5 status pages & 5 escalation policies",
+							"30s minimum check interval (10 steps)",
+							"30-day retention & PAYG overage protection",
+						},
 					},
 					{
-						Tier:         entities.EntitlementTierEnterprise,
-						Name:         "Monitoring Enterprise",
+						Tier:         entities.EntitlementTierScale,
+						Name:         "Monitoring Scale",
 						Price:        39,
 						Currency:     "eur",
-						LookupKey:    "addon_monitoring_enterprise",
-						MonthlyQuota: entities.DefaultMonthlyQuota(entities.ProductMonitoring, entities.EntitlementTierEnterprise),
+						LookupKey:    "addon_monitoring_scale",
+						MonthlyQuota: entities.DefaultMonthlyQuota(entities.ProductMonitoring, entities.EntitlementTierScale),
 						QuotaUnit:    "monitors",
+						Summary:      "250 monitors · 25 status pages · 10s checks · 90d–365d retention",
+						OverageRate:  "€1.00 / extra monitor",
+						Features: []string{
+							"250 monitors & 250 heartbeats",
+							"25 status pages & 25 escalation policies",
+							"10s minimum check interval (25 steps)",
+							"90-day default retention (configurable up to 365d)",
+						},
 					},
 				},
 			},
@@ -170,6 +147,22 @@ func DefaultBillingCatalog() BillingCatalog {
 				Subdomain:   "https://logs.opsway.eu",
 				Tiers: []CatalogAddonTier{
 					{
+						Tier:         entities.EntitlementTierFree,
+						Name:         "Log Search Free",
+						Price:        0,
+						Currency:     "eur",
+						LookupKey:    "addon_log_search_free",
+						MonthlyQuota: entities.DefaultMonthlyQuota(entities.ProductLogSearch, entities.EntitlementTierFree),
+						QuotaUnit:    "GB",
+						Summary:      "1 GB / month · 7d hot / 14d cold retention",
+						Features: []string{
+							"1 GB / month log ingestion",
+							"7-day hot & 14-day cold retention",
+							"SQL & semantic vector log search",
+							"Built-in MCP server",
+						},
+					},
+					{
 						Tier:         entities.EntitlementTierPro,
 						Name:         "Log Search Pro",
 						Price:        12,
@@ -177,15 +170,31 @@ func DefaultBillingCatalog() BillingCatalog {
 						LookupKey:    "addon_log_search_pro",
 						MonthlyQuota: entities.DefaultMonthlyQuota(entities.ProductLogSearch, entities.EntitlementTierPro),
 						QuotaUnit:    "GB",
+						Summary:      "50 GB / month · 30d retention · PAYG overage",
+						OverageRate:  "€0.50 / extra GB",
+						Features: []string{
+							"50 GB / month log ingestion",
+							"30-day hot & cold retention",
+							"Pay-as-you-go overage protection (€0.50/GB)",
+							"PII redaction & log-triggered investigations",
+						},
 					},
 					{
-						Tier:         entities.EntitlementTierEnterprise,
-						Name:         "Log Search Enterprise",
+						Tier:         entities.EntitlementTierScale,
+						Name:         "Log Search Scale",
 						Price:        49,
 						Currency:     "eur",
-						LookupKey:    "addon_log_search_enterprise",
-						MonthlyQuota: entities.DefaultMonthlyQuota(entities.ProductLogSearch, entities.EntitlementTierEnterprise),
+						LookupKey:    "addon_log_search_scale",
+						MonthlyQuota: entities.DefaultMonthlyQuota(entities.ProductLogSearch, entities.EntitlementTierScale),
 						QuotaUnit:    "GB",
+						Summary:      "500 GB / month · 90d–365d retention · PAYG overage",
+						OverageRate:  "€0.50 / extra GB",
+						Features: []string{
+							"500 GB / month Managed SaaS ingestion (unlimited on BYOC)",
+							"90-day default retention (configurable up to 365d)",
+							"500 MB/day cold spillover & PAYG overage (€0.50/GB)",
+							"High-throughput OTLP & semantic indexing",
+						},
 					},
 				},
 			},
@@ -196,22 +205,54 @@ func DefaultBillingCatalog() BillingCatalog {
 				Subdomain:   "https://agent-context.opsway.eu",
 				Tiers: []CatalogAddonTier{
 					{
+						Tier:         entities.EntitlementTierFree,
+						Name:         "Agent Context Free",
+						Price:        0,
+						Currency:     "eur",
+						LookupKey:    "addon_pantomath_free",
+						MonthlyQuota: entities.DefaultMonthlyQuota(entities.ProductPantomath, entities.EntitlementTierFree),
+						QuotaUnit:    "projects",
+						Summary:      "1 project · 3 repos · 25k vector chunks",
+						Features: []string{
+							"1 indexed project & up to 3 repositories",
+							"25k GraphRAG vector chunks",
+							"Git AST & Kubernetes manifest indexing",
+							"MCP server integration",
+						},
+					},
+					{
 						Tier:         entities.EntitlementTierPro,
 						Name:         "Agent Context Pro",
 						Price:        12,
 						Currency:     "eur",
 						LookupKey:    "addon_pantomath_pro",
 						MonthlyQuota: entities.DefaultMonthlyQuota(entities.ProductPantomath, entities.EntitlementTierPro),
-						QuotaUnit:    "repos",
+						QuotaUnit:    "projects",
+						Summary:      "5 projects · 25 repos · 250k vector chunks",
+						OverageRate:  "€10 / project · €2 / repo · €0.50 / 10k chunks",
+						Features: []string{
+							"5 indexed projects & up to 25 repositories",
+							"250k GraphRAG vector chunks",
+							"Pay-as-you-go overage protection",
+							"Automated webhook re-indexing on push",
+						},
 					},
 					{
-						Tier:         entities.EntitlementTierEnterprise,
-						Name:         "Agent Context Enterprise",
+						Tier:         entities.EntitlementTierScale,
+						Name:         "Agent Context Scale",
 						Price:        49,
 						Currency:     "eur",
-						LookupKey:    "addon_pantomath_enterprise",
-						MonthlyQuota: entities.DefaultMonthlyQuota(entities.ProductPantomath, entities.EntitlementTierEnterprise),
-						QuotaUnit:    "repos",
+						LookupKey:    "addon_pantomath_scale",
+						MonthlyQuota: entities.DefaultMonthlyQuota(entities.ProductPantomath, entities.EntitlementTierScale),
+						QuotaUnit:    "projects",
+						Summary:      "25 projects · 150 repos · 2M vector chunks",
+						OverageRate:  "€10 / project · €2 / repo · €0.50 / 10k chunks",
+						Features: []string{
+							"25 indexed projects & up to 150 repositories (unlimited on BYOC)",
+							"2M GraphRAG vector chunks",
+							"Pay-as-you-go overage protection",
+							"Priority incremental graph synchronization",
+						},
 					},
 				},
 			},
@@ -219,8 +260,24 @@ func DefaultBillingCatalog() BillingCatalog {
 				Product:     entities.ProductManagedAgent,
 				Name:        "Autonomous Agents",
 				Description: "Managed AI SRE investigations, Unified MCP Gateway, and automated remediation.",
-				Subdomain:   "https://my.opsway.eu/agents",
+				Subdomain:   "https://agents.opsway.eu",
 				Tiers: []CatalogAddonTier{
+					{
+						Tier:         entities.EntitlementTierFree,
+						Name:         "Autonomous Agents Free",
+						Price:        0,
+						Currency:     "eur",
+						LookupKey:    "addon_managed_agent_free",
+						MonthlyQuota: entities.DefaultMonthlyQuota(entities.ProductManagedAgent, entities.EntitlementTierFree),
+						QuotaUnit:    "runs",
+						Summary:      "3 AI runs / mo · 100k tokens · Unlimited BYOA & MCP",
+						Features: []string{
+							"3 Managed AI investigations / month",
+							"100k monthly LLM tokens & 3 trigger rules",
+							"Unlimited Bring-Your-Own-Agent (BYOA) & MCP Gateway",
+							"14-day investigation history",
+						},
+					},
 					{
 						Tier:         entities.EntitlementTierPro,
 						Name:         "Autonomous Agents Pro",
@@ -229,17 +286,49 @@ func DefaultBillingCatalog() BillingCatalog {
 						LookupKey:    "addon_managed_agent_pro",
 						MonthlyQuota: entities.DefaultMonthlyQuota(entities.ProductManagedAgent, entities.EntitlementTierPro),
 						QuotaUnit:    "runs",
+						Summary:      "30 AI runs / mo · 2M tokens · 1-click remediation",
+						OverageRate:  "€0.25 / run · €5.00 / 1M tokens",
+						Features: []string{
+							"30 Managed AI investigations / month",
+							"2M monthly LLM tokens & 25 trigger rules",
+							"1-click remediation & 3 concurrent runs",
+							"90-day investigation history & PAYG overage",
+						},
 					},
 					{
-						Tier:         entities.EntitlementTierEnterprise,
-						Name:         "Autonomous Agents Enterprise",
+						Tier:         entities.EntitlementTierScale,
+						Name:         "Autonomous Agents Scale",
 						Price:        59,
 						Currency:     "eur",
-						LookupKey:    "addon_managed_agent_enterprise",
-						MonthlyQuota: entities.DefaultMonthlyQuota(entities.ProductManagedAgent, entities.EntitlementTierEnterprise),
+						LookupKey:    "addon_managed_agent_scale",
+						MonthlyQuota: entities.DefaultMonthlyQuota(entities.ProductManagedAgent, entities.EntitlementTierScale),
 						QuotaUnit:    "runs",
+						Summary:      "250 AI runs / mo · 20M tokens · Auto-remediation",
+						OverageRate:  "€0.25 / run · €5.00 / 1M tokens",
+						Features: []string{
+							"250 Managed AI investigations / month",
+							"20M monthly LLM tokens & 100 trigger rules",
+							"Autonomous auto-remediation & 10 concurrent runs",
+							"180-day default history (up to 365d) & PAYG overage",
+						},
 					},
 				},
+			},
+		},
+		EnterprisePlatform: &CatalogEnterprisePlatform{
+			Product:     entities.ProductPlatform,
+			Tier:        entities.EntitlementTierEnterprise,
+			Name:        "Enterprise Platform",
+			Description: "Workspace-wide add-on for self-hosted BYOC Data Planes, enterprise identity, compliance, and dedicated support.",
+			Price:       99,
+			Currency:    "eur",
+			Interval:    "month",
+			LookupKey:   "addon_platform_enterprise",
+			Features: []string{
+				"BYOC Data Plane (Model 2) — run product data planes in your own VPC/cluster via outbound reverse tunnel with unlimited self-hosted ingestion & repos",
+				"SSO / SAML & SCIM workspace identity management",
+				"Audit log export & up to 365-day compliance retention",
+				"Priority 24/7 support & dedicated SLA",
 			},
 		},
 	}

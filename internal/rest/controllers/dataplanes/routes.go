@@ -2,7 +2,9 @@ package dataplanes
 
 import (
 	"github.com/labstack/echo/v4"
+	"github.com/opsway-io/backend/internal/billing"
 	"github.com/opsway-io/backend/internal/dataplane"
+	"github.com/opsway-io/backend/internal/platform"
 	"github.com/opsway-io/backend/internal/rest/handlers"
 	mw "github.com/opsway-io/backend/internal/rest/middleware"
 	"github.com/opsway-io/backend/internal/team"
@@ -12,6 +14,8 @@ import (
 type Handlers struct {
 	DataPlaneService dataplane.Service
 	TeamService      team.Service
+	BillingService   billing.Service
+	PlatformService  platform.Service
 	Logger           *logrus.Entry
 }
 
@@ -21,10 +25,14 @@ func Register(
 	logger *logrus.Entry,
 	dataPlaneService dataplane.Service,
 	teamService team.Service,
+	billingService billing.Service,
+	platformService platform.Service,
 ) {
 	h := &Handlers{
 		DataPlaneService: dataPlaneService,
 		TeamService:      teamService,
+		BillingService:   billingService,
+		PlatformService:  platformService,
 		Logger:           logger,
 	}
 

@@ -32,15 +32,29 @@ func TestNormalizeTierAndCatalog(t *testing.T) {
 	assert.Equal(t, entities.EntitlementTierFree, entities.NormalizeTier("free"))
 	assert.Equal(t, entities.EntitlementTierPro, entities.NormalizeTier("team"))
 	assert.Equal(t, entities.EntitlementTierPro, entities.NormalizeTier("PRO"))
+	assert.Equal(t, entities.EntitlementTierScale, entities.NormalizeTier("scale"))
 	assert.Equal(t, entities.EntitlementTierEnterprise, entities.NormalizeTier("enterprise"))
+	assert.Equal(t, entities.EntitlementTierScale, entities.NormalizeProductTier("enterprise"))
+	assert.Equal(t, entities.EntitlementTierScale, entities.NormalizeProductTier("scale"))
+	assert.Equal(t, -1, entities.DefaultTeamMemberLimit(entities.EntitlementTierFree))
+	assert.Equal(t, -1, entities.DefaultTeamMemberLimit(entities.EntitlementTierPro))
+	assert.Equal(t, -1, entities.DefaultTeamMemberLimit(entities.EntitlementTierScale))
 
 	cat := DefaultBillingCatalog()
 	assert.Equal(t, "eur", cat.Currency)
-	require.Len(t, cat.Plans, 3)
-	assert.Equal(t, int64(0), cat.Plans[0].Price)
-	assert.Equal(t, int64(20), cat.Plans[1].Price)
-	assert.Equal(t, int64(100), cat.Plans[2].Price)
-	assert.Len(t, cat.Addons, 4)
+	assert.True(t, cat.UnlimitedSeats)
+	assert.Empty(t, cat.Plans)
+	require.Len(t, cat.Addons, 4)
+	for _, addon := range cat.Addons {
+		require.Len(t, addon.Tiers, 3)
+		assert.Equal(t, entities.EntitlementTierFree, addon.Tiers[0].Tier)
+		assert.Equal(t, entities.EntitlementTierPro, addon.Tiers[1].Tier)
+		assert.Equal(t, entities.EntitlementTierScale, addon.Tiers[2].Tier)
+	}
+	require.NotNil(t, cat.EnterprisePlatform)
+	assert.Equal(t, entities.ProductPlatform, cat.EnterprisePlatform.Product)
+	assert.Equal(t, entities.EntitlementTierEnterprise, cat.EnterprisePlatform.Tier)
+	assert.Equal(t, int64(99), cat.EnterprisePlatform.Price)
 }
 
 func TestValidateReturnURL(t *testing.T) {
@@ -67,17 +81,17 @@ func TestRecordWebhookEventIdempotency(t *testing.T) {
 	assert.True(t, dup)
 }
 
-func TestSyncSubscriptionHybridSuiteAndAddons(t *testing.T) {
+func TestSyncSubscriptionPerProductAndEnterprisePlatform(t *testing.T) {
 	db := setupBillingTestDB(t)
 	team := entities.Team{Name: "acme", PaymentPlan: entities.PaymentPlanFree}
 	require.NoError(t, db.Create(&team).Error)
 
 	svc := NewService(Config{
-		Domain:            "https://my.opsway.eu",
-		ProPriceID:        "price_suite_pro",
-		EnterprisePriceID: "price_suite_ent",
+		Domain: "https://my.opsway.eu",
 		AddonPriceIDs: map[string]string{
-			"log_search_enterprise": "price_addon_logs_ent",
+			"monitoring_pro":      "price_addon_mon_pro",
+			"log_search_scale":    "price_addon_logs_scale",
+			"platform_enterprise": "price_addon_platform_ent",
 		},
 	}, db)
 
@@ -90,47 +104,55 @@ func TestSyncSubscriptionHybridSuiteAndAddons(t *testing.T) {
 		CurrentPeriodEnd:   periodEnd.Unix(),
 		Items: &stripe.SubscriptionItemList{
 			Data: []*stripe.SubscriptionItem{
-				{ID: "si_suite", Price: &stripe.Price{ID: "price_suite_pro", LookupKey: "pro"}},
-				{ID: "si_logs", Price: &stripe.Price{ID: "price_addon_logs_ent", LookupKey: "addon_log_search_enterprise"}},
+				{ID: "si_mon", Price: &stripe.Price{ID: "price_addon_mon_pro", LookupKey: "addon_monitoring_pro"}},
+				{ID: "si_logs", Price: &stripe.Price{ID: "price_addon_logs_scale", LookupKey: "addon_log_search_scale"}},
+				{ID: "si_plat", Price: &stripe.Price{ID: "price_addon_platform_ent", LookupKey: "addon_platform_enterprise"}},
 			},
 		},
 	}
 
 	require.NoError(t, svc.SyncSubscriptionFromStripe(context.Background(), team.ID, sub))
 
-	// Base team plan is PRO
+	// Summary team plan reflects Enterprise Platform add-on
 	var updatedTeam entities.Team
 	require.NoError(t, db.First(&updatedTeam, team.ID).Error)
-	assert.Equal(t, entities.PaymentPlanPro, updatedTeam.PaymentPlan)
+	assert.Equal(t, entities.PaymentPlanEnterprise, updatedTeam.PaymentPlan)
+	assert.True(t, svc.HasEnterprisePlatform(context.Background(), team.ID))
 
 	// Subscription record persisted
 	subRec, err := svc.GetSubscriptionRecord(context.Background(), team.ID)
 	require.NoError(t, err)
 	require.NotNil(t, subRec)
 	assert.Equal(t, "sub_001", subRec.StripeSubscriptionID)
-	assert.Equal(t, entities.EntitlementTierPro, subRec.BaseTier)
+	assert.Equal(t, entities.EntitlementTierFree, subRec.BaseTier)
 
-	// Monitoring is PRO (from Suite), LogSearch is ENTERPRISE (from Add-on)
+	// Monitoring is PRO (isolated), LogSearch is SCALE (isolated), Agents stays FREE
 	monEnt, err := svc.GetEntitlement(context.Background(), team.ID, entities.ProductMonitoring)
 	require.NoError(t, err)
 	assert.Equal(t, entities.EntitlementTierPro, monEnt.Tier)
-	assert.Equal(t, entities.EntitlementSourceSuite, monEnt.Source)
+	assert.Equal(t, entities.EntitlementSourceAddon, monEnt.Source)
 	assert.Equal(t, 50, monEnt.MonthlyQuota)
 
 	logsEnt, err := svc.GetEntitlement(context.Background(), team.ID, entities.ProductLogSearch)
 	require.NoError(t, err)
-	assert.Equal(t, entities.EntitlementTierEnterprise, logsEnt.Tier)
+	assert.Equal(t, entities.EntitlementTierScale, logsEnt.Tier)
 	assert.Equal(t, entities.EntitlementSourceAddon, logsEnt.Source)
 	require.NotNil(t, logsEnt.StripeSubscriptionItemID)
 	assert.Equal(t, "si_logs", *logsEnt.StripeSubscriptionItemID)
-	assert.Equal(t, -1, logsEnt.MonthlyQuota)
+	assert.Equal(t, 500, logsEnt.MonthlyQuota)
 
-	// Downgrade resets all entitlements to FREE and clears addon subscription item IDs
+	agentsEnt, err := svc.GetEntitlement(context.Background(), team.ID, entities.ProductManagedAgent)
+	require.NoError(t, err)
+	assert.Equal(t, entities.EntitlementTierFree, agentsEnt.Tier)
+	assert.Equal(t, 3, agentsEnt.MonthlyQuota)
+
+	// Downgrade resets all entitlements and Enterprise Platform to FREE
 	require.NoError(t, svc.DowngradeTeamToFree(context.Background(), team.ID))
+	assert.False(t, svc.HasEnterprisePlatform(context.Background(), team.ID))
 	logsAfter, err := svc.GetEntitlement(context.Background(), team.ID, entities.ProductLogSearch)
 	require.NoError(t, err)
 	assert.Equal(t, entities.EntitlementTierFree, logsAfter.Tier)
-	assert.Equal(t, entities.EntitlementSourceSuite, logsAfter.Source)
+	assert.Equal(t, entities.EntitlementSourceProduct, logsAfter.Source)
 	assert.Nil(t, logsAfter.StripeSubscriptionItemID)
 	assert.Equal(t, 1, logsAfter.MonthlyQuota)
 }

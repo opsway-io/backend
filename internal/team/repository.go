@@ -66,6 +66,10 @@ func (s *RepositoryImpl) GetByID(ctx context.Context, id uint) (*entities.Team, 
 		return nil, err
 	}
 
+	if s.db.Migrator().HasTable(&entities.TeamEntitlement{}) {
+		_ = s.db.WithContext(ctx).Where("team_id = ?", team.ID).Find(&team.Entitlements).Error
+	}
+
 	return &team, nil
 }
 

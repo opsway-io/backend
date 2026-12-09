@@ -238,7 +238,7 @@ func Register(
 	})
 
 	// BYOC Data Planes & Outbound Reverse-Tunnel Relay Broker
-	dataplanes.Register(root, teamsGroup, logger.WithField("module", "dataplanes"), dataPlaneService, teamService)
+	dataplanes.Register(root, teamsGroup, logger.WithField("module", "dataplanes"), dataPlaneService, teamService, billingService, platformService)
 
 	// API Keys
 

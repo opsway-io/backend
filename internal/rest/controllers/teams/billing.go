@@ -269,12 +269,14 @@ type BillingSummaryRequest struct {
 }
 
 type BillingSummaryResponse struct {
-	TeamID           uint                       `json:"teamId"`
-	PaymentPlan      entities.EntitlementTier   `json:"paymentPlan"`
-	CanManageBilling bool                       `json:"canManageBilling"`
-	Subscription     *entities.TeamSubscription `json:"subscription,omitempty"`
-	Entitlements     []entities.TeamEntitlement `json:"entitlements"`
-	Catalog          billing.BillingCatalog     `json:"catalog"`
+	TeamID                    uint                       `json:"teamId"`
+	PaymentPlan               entities.EntitlementTier   `json:"paymentPlan"`
+	CanManageBilling          bool                       `json:"canManageBilling"`
+	HasActiveSubscription     bool                       `json:"hasActiveSubscription"`
+	EnterprisePlatformEnabled bool                       `json:"enterprisePlatformEnabled"`
+	Subscription              *entities.TeamSubscription `json:"subscription,omitempty"`
+	Entitlements              []entities.TeamEntitlement `json:"entitlements"`
+	Catalog                   billing.BillingCatalog     `json:"catalog"`
 }
 
 func (h *Handlers) GetBillingSummary(c hs.AuthenticatedContext) error {
@@ -298,13 +300,27 @@ func (h *Handlers) GetBillingSummary(c hs.AuthenticatedContext) error {
 		return echo.ErrInternalServerError
 	}
 
+	hasActiveSub := subRec != nil && subRec.StripeSubscriptionID != "" &&
+		(subRec.Status == "active" || subRec.Status == "trialing" || subRec.Status == "past_due")
+	enterprisePlatformEnabled := h.BillingService.HasEnterprisePlatform(ctx, req.TeamID)
+	for _, e := range ents {
+		if entities.IsPaidTier(e.Tier) && e.StripeSubscriptionItemID != nil && *e.StripeSubscriptionItemID != "" {
+			hasActiveSub = true
+		}
+	}
+	if !hasActiveSub && team.StripeCustomerID != nil && *team.StripeCustomerID != "" && team.HasPaidProduct() {
+		hasActiveSub = true
+	}
+
 	return c.JSON(http.StatusOK, BillingSummaryResponse{
-		TeamID:           team.ID,
-		PaymentPlan:      entities.NormalizeTier(string(team.PaymentPlan)),
-		CanManageBilling: canManage,
-		Subscription:     subRec,
-		Entitlements:     ents,
-		Catalog:          h.BillingService.GetCatalog(),
+		TeamID:                    team.ID,
+		PaymentPlan:               entities.NormalizeTier(string(team.PaymentPlan)),
+		CanManageBilling:          canManage,
+		HasActiveSubscription:     hasActiveSub,
+		EnterprisePlatformEnabled: enterprisePlatformEnabled,
+		Subscription:              subRec,
+		Entitlements:              ents,
+		Catalog:                   h.BillingService.GetCatalog(),
 	})
 }
 
@@ -324,7 +340,7 @@ func (h *Handlers) PostProductAddon(c hs.AuthenticatedContext) error {
 	if err != nil {
 		return echo.ErrBadRequest
 	}
-	if !entities.IsValidProduct(req.Product) {
+	if !entities.IsBillableProduct(req.Product) {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid product")
 	}
 
@@ -338,6 +354,10 @@ func (h *Handlers) PostProductAddon(c hs.AuthenticatedContext) error {
 	if err != nil {
 		c.Log.WithError(err).Warn("failed to upsert product addon")
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
+
+	if checkoutURL == "" && h.LifecyclePublisher != nil {
+		_ = h.LifecyclePublisher.PublishEntitlementChanged(ctx, team.ID, string(req.Product), string(req.Tier), true)
 	}
 
 	return c.JSON(http.StatusOK, PostProductAddonResponse{CheckoutURL: checkoutURL})

@@ -117,14 +117,15 @@ func TestGetTeamPlanLimits_IncludesMonitoringLimitsAndMaxRetentionAlias(t *testi
 	}
 
 	entLimits := guard.GetTeamPlanLimits(context.Background(), entTeam.ID)
-	if entLimits["maxMonitors"] != -1 || entLimits["maxStatusPages"] != -1 || entLimits["maxHeartbeats"] != -1 {
-		t.Fatalf("unexpected ENTERPRISE monitoring limits: %+v", entLimits)
+	if entLimits["maxMonitors"] != 250 || entLimits["maxStatusPages"] != 25 || entLimits["maxHeartbeats"] != 250 {
+		t.Fatalf("unexpected SCALE/ENTERPRISE monitoring limits: %+v", entLimits)
 	}
 	if entLimits["monitoringRetentionDays"] != 180 || entLimits["maxRetentionDays"] != 180 {
-		t.Fatalf("expected ENTERPRISE custom retention=180 and maxRetentionDays=180, got %+v", entLimits)
+		t.Fatalf("expected SCALE/ENTERPRISE custom retention=180 and maxRetentionDays=180, got %+v", entLimits)
 	}
 
-	// Verify Monitoring add-on upgrade on a FREE team elevates maxMonitors/maxStatusPages/maxHeartbeats
+	// Verify Monitoring Pro upgrade on an otherwise FREE team elevates ONLY monitoring limits
+	// (including check frequency and multi-step count) without leaking into other products.
 	if err := db.Create(&entities.TeamEntitlement{
 		TeamID:  freeTeam.ID,
 		Product: entities.ProductMonitoring,
@@ -137,7 +138,14 @@ func TestGetTeamPlanLimits_IncludesMonitoringLimitsAndMaxRetentionAlias(t *testi
 	if addonLimits["maxMonitors"] != 50 || addonLimits["maxStatusPages"] != 5 || addonLimits["maxHeartbeats"] != 50 {
 		t.Fatalf("expected Monitoring Pro add-on to elevate monitoring limits, got %+v", addonLimits)
 	}
+	if addonLimits["minMonitorFreqSecs"] != uint64(30) || addonLimits["maxMonitorSteps"] != 10 {
+		t.Fatalf("expected Monitoring Pro add-on to elevate freq/steps, got %+v", addonLimits)
+	}
 	if addonLimits["monitoringRetentionDays"] != 30 || addonLimits["maxRetentionDays"] != 30 {
 		t.Fatalf("expected Monitoring Pro add-on retention=30, got %+v", addonLimits)
+	}
+	// Verify Log Search and Agent Context stay on FREE limits (product isolation)
+	if addonLimits["logRetentionDays"] != 7 || addonLimits["maxRepos"] != 3 {
+		t.Fatalf("expected non-upgraded products to remain on FREE limits, got %+v", addonLimits)
 	}
 }

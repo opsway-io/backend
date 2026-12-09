@@ -34,6 +34,7 @@ const (
 	PaymentPlanFree       PaymentPlan = "FREE"
 	PaymentPlanPro        PaymentPlan = "PRO"
 	PaymentPlanTeam       PaymentPlan = "TEAM" // Legacy alias for PRO
+	PaymentPlanScale      PaymentPlan = "SCALE"
 	PaymentPlanEnterprise PaymentPlan = "ENTERPRISE"
 )
 
@@ -42,6 +43,8 @@ func NormalizePaymentPlan(p PaymentPlan) PaymentPlan {
 	switch NormalizeTier(string(p)) {
 	case EntitlementTierEnterprise:
 		return PaymentPlanEnterprise
+	case EntitlementTierScale:
+		return PaymentPlanScale
 	case EntitlementTierPro:
 		return PaymentPlanPro
 	default:
@@ -75,12 +78,13 @@ type Team struct {
 	LogDropHealthchecks      bool        `gorm:"not null;default:false" json:"logDropHealthchecks"`
 	HasAvatar                bool
 
-	Users       []User           `gorm:"many2many:team_users;constraint:OnDelete:CASCADE;"`
-	Monitors    []Monitor        `gorm:"constraint:OnDelete:CASCADE"`
-	Maintenance []Maintenance    `gorm:"constraint:OnDelete:CASCADE"`
-	Incidents   []Incident       `gorm:"constraint:OnDelete:CASCADE"`
-	Changelogs  []Changelog      `gorm:"constraint:OnDelete:CASCADE"`
-	Invitations []TeamInvitation `gorm:"constraint:OnDelete:CASCADE"`
+	Users        []User            `gorm:"many2many:team_users;constraint:OnDelete:CASCADE;"`
+	Entitlements []TeamEntitlement `gorm:"foreignKey:TeamID;constraint:OnDelete:CASCADE;" json:"entitlements,omitempty"`
+	Monitors     []Monitor         `gorm:"constraint:OnDelete:CASCADE"`
+	Maintenance  []Maintenance     `gorm:"constraint:OnDelete:CASCADE"`
+	Incidents    []Incident        `gorm:"constraint:OnDelete:CASCADE"`
+	Changelogs   []Changelog       `gorm:"constraint:OnDelete:CASCADE"`
+	Invitations  []TeamInvitation  `gorm:"constraint:OnDelete:CASCADE"`
 
 	CreatedAt time.Time `gorm:"index"`
 	UpdatedAt time.Time `gorm:"index"`
@@ -90,153 +94,137 @@ func (Team) TableName() string {
 	return "teams"
 }
 
+// EffectiveProductTier resolves the effective per-product tier (FREE, PRO, or SCALE).
+// When team entitlements are loaded, each product strictly uses its own entitlement row
+// (preventing one product's subscription from leaking into another). When no entitlement
+// rows are loaded (e.g. lightweight queries or legacy callers), falls back to PaymentPlan.
+func (t *Team) EffectiveProductTier(prod ProductSlug) EntitlementTier {
+	if t == nil {
+		return EntitlementTierFree
+	}
+	if len(t.Entitlements) > 0 {
+		for _, ent := range t.Entitlements {
+			if ent.Product == prod {
+				return NormalizeProductTier(string(ent.Tier))
+			}
+		}
+		return EntitlementTierFree
+	}
+	return NormalizeProductTier(string(t.PaymentPlan))
+}
+
+// HasPaidProduct returns true if the team has at least one paid product (PRO/SCALE)
+// or the Enterprise Platform add-on.
+func (t *Team) HasPaidProduct() bool {
+	if t == nil {
+		return false
+	}
+	for _, ent := range t.Entitlements {
+		if IsPaidTier(ent.Tier) {
+			return true
+		}
+	}
+	return IsPaidTier(NormalizeTier(string(t.PaymentPlan)))
+}
+
+// HasEnterprisePlatform returns true if the team has the workspace-level Enterprise
+// Platform add-on (BYOC Data Plane, SSO/SAML, audit export, priority 24/7 support).
+func (t *Team) HasEnterprisePlatform() bool {
+	if t == nil {
+		return false
+	}
+	for _, ent := range t.Entitlements {
+		if ent.Product == ProductPlatform && NormalizeTier(string(ent.Tier)) == EntitlementTierEnterprise && ent.Enabled {
+			return true
+		}
+	}
+	return NormalizeTier(string(t.PaymentPlan)) == EntitlementTierEnterprise
+}
+
+// HighestProductTier returns the highest tier across all loaded product entitlements
+// (falling back to PaymentPlan if entitlements aren't loaded).
+func (t *Team) HighestProductTier() EntitlementTier {
+	if t == nil {
+		return EntitlementTierFree
+	}
+	if len(t.Entitlements) == 0 {
+		return NormalizeProductTier(string(t.PaymentPlan))
+	}
+	best := EntitlementTierFree
+	for _, ent := range t.Entitlements {
+		if !IsValidProduct(ent.Product) {
+			continue
+		}
+		tier := NormalizeProductTier(string(ent.Tier))
+		if TierRank(tier) > TierRank(best) {
+			best = tier
+		}
+	}
+	return best
+}
+
 func (t *Team) GetMonitorLimit() int {
-	return DefaultMonthlyQuota(ProductMonitoring, NormalizeTier(string(t.PaymentPlan)))
+	return DefaultMonthlyQuota(ProductMonitoring, t.EffectiveProductTier(ProductMonitoring))
 }
 
 func (t *Team) GetTeamMemberLimit() int {
-	return DefaultTeamMemberLimit(NormalizeTier(string(t.PaymentPlan)))
+	return DefaultTeamMemberLimit(EntitlementTierFree)
 }
 
 func (t *Team) GetStatusPageLimit() int {
-	return DefaultStatusPageLimit(NormalizeTier(string(t.PaymentPlan)))
+	return DefaultStatusPageLimit(t.EffectiveProductTier(ProductMonitoring))
 }
 
 func (t *Team) GetManagedInvestigationLimit() int {
-	return DefaultMonthlyQuota(ProductManagedAgent, NormalizeTier(string(t.PaymentPlan)))
+	return DefaultMonthlyQuota(ProductManagedAgent, t.EffectiveProductTier(ProductManagedAgent))
 }
 
 func (t *Team) GetAgentTokenLimitPerRun() int {
-	switch t.PaymentPlan {
-	case PaymentPlanFree:
-		return 32000
-	case PaymentPlanPro, PaymentPlanTeam:
-		return 100000
-	case PaymentPlanEnterprise:
-		return 250000
-	default:
-		return 32000
-	}
+	return AgentTokenLimitPerRun(t.EffectiveProductTier(ProductManagedAgent))
 }
 
 func (t *Team) GetAgentMonthlyTokenLimit() int {
-	switch t.PaymentPlan {
-	case PaymentPlanFree:
-		return 100000
-	case PaymentPlanPro, PaymentPlanTeam:
-		return 2000000
-	case PaymentPlanEnterprise:
-		return -1
-	default:
-		return 100000
-	}
+	return AgentMonthlyTokenLimit(t.EffectiveProductTier(ProductManagedAgent))
 }
 
 func (t *Team) GetAgentTriggerRuleLimit() int {
-	switch t.PaymentPlan {
-	case PaymentPlanFree:
-		return 3
-	case PaymentPlanPro, PaymentPlanTeam:
-		return 25
-	case PaymentPlanEnterprise:
-		return -1
-	default:
-		return 3
-	}
+	return AgentTriggerRuleLimit(t.EffectiveProductTier(ProductManagedAgent))
 }
 
 func (t *Team) GetMCPGatewayRateLimitPerMin() int {
-	switch t.PaymentPlan {
-	case PaymentPlanFree:
-		return 60
-	case PaymentPlanPro, PaymentPlanTeam:
-		return 300
-	case PaymentPlanEnterprise:
-		return 1000
-	default:
-		return 60
-	}
+	return MCPGatewayRateLimitPerMin(t.HighestProductTier())
 }
 
 func (t *Team) GetPantomathRepoLimit() int {
-	switch t.PaymentPlan {
-	case PaymentPlanFree:
-		return 3
-	case PaymentPlanPro, PaymentPlanTeam:
-		return 25
-	case PaymentPlanEnterprise:
-		return -1
-	default:
-		return 3
-	}
+	return PantomathRepoLimit(t.EffectiveProductTier(ProductPantomath))
 }
 
 func (t *Team) GetPantomathVectorChunkLimit() int {
-	switch t.PaymentPlan {
-	case PaymentPlanFree:
-		return 25000
-	case PaymentPlanPro, PaymentPlanTeam:
-		return 250000
-	case PaymentPlanEnterprise:
-		return -1
-	default:
-		return 25000
-	}
+	return PantomathVectorChunkLimit(t.EffectiveProductTier(ProductPantomath))
 }
 
 func (t *Team) GetMinMonitorFrequencySeconds() uint64 {
-	switch t.PaymentPlan {
-	case PaymentPlanFree:
-		return 60
-	case PaymentPlanPro, PaymentPlanTeam:
-		return 30
-	case PaymentPlanEnterprise:
-		return 10
-	default:
-		return 60
-	}
+	return MinMonitorFrequencySeconds(t.EffectiveProductTier(ProductMonitoring))
 }
 
 func (t *Team) GetMaxMonitorSteps() int {
-	switch t.PaymentPlan {
-	case PaymentPlanFree:
-		return 3
-	case PaymentPlanPro, PaymentPlanTeam:
-		return 10
-	case PaymentPlanEnterprise:
-		return 25
-	default:
-		return 3
-	}
+	return MaxMonitorSteps(t.EffectiveProductTier(ProductMonitoring))
 }
 
 func (t *Team) GetMaxConcurrentInvestigations() int {
-	switch t.PaymentPlan {
-	case PaymentPlanFree:
-		return 1
-	case PaymentPlanPro, PaymentPlanTeam:
-		return 3
-	case PaymentPlanEnterprise:
-		return 10
-	default:
-		return 1
-	}
+	return MaxConcurrentInvestigations(t.EffectiveProductTier(ProductManagedAgent))
 }
 
 func (t *Team) MaxEntitlementTier() EntitlementTier {
-	switch t.PaymentPlan {
-	case PaymentPlanEnterprise:
+	if t.HasEnterprisePlatform() {
 		return EntitlementTierEnterprise
-	case PaymentPlanPro, PaymentPlanTeam:
-		return EntitlementTierPro
-	default:
-		return EntitlementTierFree
 	}
+	return t.HighestProductTier()
 }
 
 func DefaultLogRetentionDays(tier EntitlementTier) int {
 	switch NormalizeTier(string(tier)) {
-	case EntitlementTierEnterprise:
+	case EntitlementTierScale, EntitlementTierEnterprise:
 		return 90
 	case EntitlementTierPro:
 		return 30
@@ -247,7 +235,7 @@ func DefaultLogRetentionDays(tier EntitlementTier) int {
 
 func MaxLogRetentionDays(tier EntitlementTier) int {
 	switch NormalizeTier(string(tier)) {
-	case EntitlementTierEnterprise:
+	case EntitlementTierScale, EntitlementTierEnterprise:
 		return 365
 	case EntitlementTierPro:
 		return 30
@@ -258,7 +246,7 @@ func MaxLogRetentionDays(tier EntitlementTier) int {
 
 func DefaultLogColdRetentionDays(tier EntitlementTier) int {
 	switch NormalizeTier(string(tier)) {
-	case EntitlementTierEnterprise:
+	case EntitlementTierScale, EntitlementTierEnterprise:
 		return 90
 	case EntitlementTierPro:
 		return 30
@@ -296,7 +284,7 @@ func (t *Team) EffectiveLogColdRetentionDays(tier EntitlementTier) int {
 // based on their Log Search plan tier so Free/Pro tiers cannot exhaust storage.
 func MaxLogColdSpilloverBytesPerDay(tier EntitlementTier) int64 {
 	switch NormalizeTier(string(tier)) {
-	case EntitlementTierEnterprise:
+	case EntitlementTierScale, EntitlementTierEnterprise:
 		return 500 * 1024 * 1024 // 500 MB/day
 	case EntitlementTierPro:
 		return 100 * 1024 * 1024 // 100 MB/day
@@ -307,7 +295,7 @@ func MaxLogColdSpilloverBytesPerDay(tier EntitlementTier) int64 {
 
 func DefaultMonitoringRetentionDays(tier EntitlementTier) int {
 	switch NormalizeTier(string(tier)) {
-	case EntitlementTierEnterprise:
+	case EntitlementTierScale, EntitlementTierEnterprise:
 		return 90
 	case EntitlementTierPro:
 		return 30
@@ -318,7 +306,7 @@ func DefaultMonitoringRetentionDays(tier EntitlementTier) int {
 
 func MaxMonitoringRetentionDays(tier EntitlementTier) int {
 	switch NormalizeTier(string(tier)) {
-	case EntitlementTierEnterprise:
+	case EntitlementTierScale, EntitlementTierEnterprise:
 		return 365
 	case EntitlementTierPro:
 		return 30
@@ -340,7 +328,7 @@ func (t *Team) EffectiveMonitoringRetentionDays(tier EntitlementTier) int {
 
 func DefaultAgentRetentionDays(tier EntitlementTier) int {
 	switch NormalizeTier(string(tier)) {
-	case EntitlementTierEnterprise:
+	case EntitlementTierScale, EntitlementTierEnterprise:
 		return 180
 	case EntitlementTierPro:
 		return 90
@@ -351,7 +339,7 @@ func DefaultAgentRetentionDays(tier EntitlementTier) int {
 
 func MaxAgentRetentionDays(tier EntitlementTier) int {
 	switch NormalizeTier(string(tier)) {
-	case EntitlementTierEnterprise:
+	case EntitlementTierScale, EntitlementTierEnterprise:
 		return 365
 	case EntitlementTierPro:
 		return 90
@@ -374,7 +362,7 @@ func (t *Team) EffectiveAgentRetentionDays(tier EntitlementTier) int {
 // MaxPantomathVectorChunksForTier returns the per-product vector chunk cap for a given tier.
 func MaxPantomathVectorChunksForTier(tier EntitlementTier) int {
 	switch NormalizeTier(string(tier)) {
-	case EntitlementTierEnterprise:
+	case EntitlementTierScale, EntitlementTierEnterprise:
 		return 100000
 	case EntitlementTierPro:
 		return 25000
@@ -398,8 +386,8 @@ func (t *Team) IsWeeklyReportEnabled() bool {
 }
 
 func EntitlementTierRank(tier EntitlementTier) int {
-	switch tier {
-	case EntitlementTierEnterprise:
+	switch NormalizeTier(string(tier)) {
+	case EntitlementTierScale, EntitlementTierEnterprise:
 		return 3
 	case EntitlementTierPro:
 		return 2

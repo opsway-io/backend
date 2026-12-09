@@ -80,6 +80,7 @@ type Service interface {
 	GetSubscriptionRecord(ctx context.Context, teamID uint) (*entities.TeamSubscription, error)
 	GetEntitlements(ctx context.Context, teamID uint) ([]entities.TeamEntitlement, error)
 	GetEntitlement(ctx context.Context, teamID uint, prod entities.ProductSlug) (*entities.TeamEntitlement, error)
+	HasEnterprisePlatform(ctx context.Context, teamID uint) bool
 	SetProductEnabled(ctx context.Context, teamID uint, prod entities.ProductSlug, enabled bool) (*entities.TeamEntitlement, error)
 	SyncSubscriptionFromStripe(ctx context.Context, teamID uint, sub *stripe.Subscription) error
 	DowngradeTeamToFree(ctx context.Context, teamID uint) error
@@ -118,18 +119,28 @@ func (s *ServiceImpl) GetCatalog() BillingCatalog {
 }
 
 // parseAddonLookupKey parses lookup keys of the form "addon_<product>_<tier>"
-// (e.g. "addon_log_search_pro") into (product, tier, true).
+// (e.g. "addon_log_search_pro", "addon_log_search_scale", "addon_platform_enterprise")
+// into (product, tier, true). Legacy "addon_<product>_enterprise" product keys
+// normalize cleanly to SCALE.
 func parseAddonLookupKey(lookupKey string) (entities.ProductSlug, entities.EntitlementTier, bool) {
 	k := strings.ToLower(strings.TrimSpace(lookupKey))
 	if !strings.HasPrefix(k, "addon_") {
 		return "", "", false
 	}
 	rest := strings.TrimPrefix(k, "addon_")
+	if strings.HasPrefix(rest, string(entities.ProductPlatform)+"_") {
+		tierStr := strings.TrimPrefix(rest, string(entities.ProductPlatform)+"_")
+		tier := entities.NormalizeTier(tierStr)
+		if tier == entities.EntitlementTierEnterprise {
+			return entities.ProductPlatform, entities.EntitlementTierEnterprise, true
+		}
+		return "", "", false
+	}
 	for _, prod := range entities.AllProducts() {
 		prefix := string(prod) + "_"
 		if strings.HasPrefix(rest, prefix) {
 			tierStr := strings.TrimPrefix(rest, prefix)
-			tier := entities.NormalizeTier(tierStr)
+			tier := entities.NormalizeProductTier(tierStr)
 			if tier != entities.EntitlementTierFree {
 				return prod, tier, true
 			}
@@ -139,7 +150,7 @@ func parseAddonLookupKey(lookupKey string) (entities.ProductSlug, entities.Entit
 }
 
 // resolvePriceItem inspects a Stripe subscription item and determines whether it
-// represents a base Suite plan or a modular Product Add-on.
+// represents a per-product / Enterprise Platform line item or a legacy grandfathered Suite plan.
 func (s *ServiceImpl) resolvePriceItem(item *stripe.SubscriptionItem) (isSuite bool, suiteTier entities.EntitlementTier, addonProduct entities.ProductSlug, addonTier entities.EntitlementTier) {
 	if item == nil || item.Price == nil {
 		return false, entities.EntitlementTierFree, "", ""
@@ -160,15 +171,20 @@ func (s *ServiceImpl) resolvePriceItem(item *stripe.SubscriptionItem) (isSuite b
 		return false, "", prod, tier
 	}
 	if p.Metadata != nil {
-		if rawProd := entities.ProductSlug(strings.ToLower(strings.TrimSpace(p.Metadata["product"]))); entities.IsValidProduct(rawProd) {
-			tier := entities.NormalizeTier(p.Metadata["tier"])
+		if rawProd := entities.ProductSlug(strings.ToLower(strings.TrimSpace(p.Metadata["product"]))); entities.IsBillableProduct(rawProd) {
+			var tier entities.EntitlementTier
+			if rawProd == entities.ProductPlatform {
+				tier = entities.NormalizeTier(p.Metadata["tier"])
+			} else {
+				tier = entities.NormalizeProductTier(p.Metadata["tier"])
+			}
 			if tier != entities.EntitlementTierFree {
 				return false, "", rawProd, tier
 			}
 		}
 	}
 
-	// 3. Base Suite price IDs
+	// 3. Legacy grandfathered Suite price IDs
 	if s.Config.EnterprisePriceID != "" && p.ID == s.Config.EnterprisePriceID {
 		return true, entities.EntitlementTierEnterprise, "", ""
 	}
@@ -176,7 +192,7 @@ func (s *ServiceImpl) resolvePriceItem(item *stripe.SubscriptionItem) (isSuite b
 		return true, entities.EntitlementTierPro, "", ""
 	}
 
-	// 4. Base Suite lookup keys (including legacy "team")
+	// 4. Legacy Suite lookup keys (including "team")
 	switch strings.ToUpper(strings.TrimSpace(p.LookupKey)) {
 	case "ENTERPRISE", "SUITE_ENTERPRISE":
 		return true, entities.EntitlementTierEnterprise, "", ""
@@ -187,7 +203,9 @@ func (s *ServiceImpl) resolvePriceItem(item *stripe.SubscriptionItem) (isSuite b
 	}
 }
 
-// ResolvePlanFromSubscription maps a Stripe subscription to a verified base PaymentPlan.
+// ResolvePlanFromSubscription maps a Stripe subscription to a verified summary PaymentPlan
+// (ENTERPRISE when Enterprise Platform or legacy Enterprise Suite is active, SCALE when any
+// product is on Scale, PRO when any product is on Pro, else FREE).
 // Only active or trialing subscriptions grant a paid plan; canceled, unpaid, or
 // incomplete_expired subscriptions revert to FREE.
 func (s *ServiceImpl) ResolvePlanFromSubscription(sub *stripe.Subscription) entities.PaymentPlan {
@@ -201,18 +219,30 @@ func (s *ServiceImpl) ResolvePlanFromSubscription(sub *stripe.Subscription) enti
 		return entities.PaymentPlanFree
 	}
 
-	bestTier := entities.EntitlementTierFree
+	hasEnterprisePlatform := false
+	bestProductTier := entities.EntitlementTierFree
 	for _, item := range sub.Items.Data {
-		if isSuite, tier, _, _ := s.resolvePriceItem(item); isSuite {
-			if entities.TierRank(tier) > entities.TierRank(bestTier) {
-				bestTier = tier
+		isSuite, suiteTier, prod, prodTier := s.resolvePriceItem(item)
+		if isSuite {
+			if suiteTier == entities.EntitlementTierEnterprise {
+				hasEnterprisePlatform = true
 			}
+			if entities.TierRank(suiteTier) > entities.TierRank(bestProductTier) {
+				bestProductTier = entities.NormalizeProductTier(string(suiteTier))
+			}
+		} else if prod == entities.ProductPlatform && prodTier == entities.EntitlementTierEnterprise {
+			hasEnterprisePlatform = true
+		} else if prod != "" && entities.TierRank(prodTier) > entities.TierRank(bestProductTier) {
+			bestProductTier = prodTier
 		}
 	}
 
-	switch bestTier {
-	case entities.EntitlementTierEnterprise:
+	if hasEnterprisePlatform {
 		return entities.PaymentPlanEnterprise
+	}
+	switch bestProductTier {
+	case entities.EntitlementTierScale:
+		return entities.PaymentPlanScale
 	case entities.EntitlementTierPro:
 		return entities.PaymentPlanPro
 	default:
@@ -372,20 +402,36 @@ func (s *ServiceImpl) ResumeSubscription(team *entities.Team) (*stripe.Subscript
 }
 
 func (s *ServiceImpl) resolveAddonPriceID(prod entities.ProductSlug, tier entities.EntitlementTier) (string, error) {
-	key := fmt.Sprintf("%s_%s", strings.ToLower(string(prod)), strings.ToLower(string(tier)))
-	if id := strings.TrimSpace(s.Config.AddonPriceIDs[key]); id != "" {
-		return id, nil
+	keys := []string{fmt.Sprintf("%s_%s", strings.ToLower(string(prod)), strings.ToLower(string(tier)))}
+	// Backward compatibility: SCALE product tiers can also match legacy *_enterprise Stripe price keys.
+	if prod != entities.ProductPlatform && tier == entities.EntitlementTierScale {
+		keys = append(keys, fmt.Sprintf("%s_enterprise", strings.ToLower(string(prod))))
 	}
-	lookupKey := "addon_" + key
-	prices, err := s.GetPrices([]string{lookupKey})
-	if err == nil && len(prices) > 0 {
+
+	for _, key := range keys {
+		if id := strings.TrimSpace(s.Config.AddonPriceIDs[key]); id != "" {
+			return id, nil
+		}
+	}
+
+	lookupKeys := make([]string, 0, len(keys))
+	for _, key := range keys {
+		lookupKeys = append(lookupKeys, "addon_"+key)
+	}
+	if prices, err := s.GetPrices(lookupKeys); err == nil && len(prices) > 0 {
 		return prices[0].ID, nil
 	}
-	return "", fmt.Errorf("stripe price not configured for add-on %s", lookupKey)
+
+	// Fallback: Enterprise Platform can reuse EnterprisePriceID if no explicit addon_platform_enterprise price exists.
+	if prod == entities.ProductPlatform && tier == entities.EntitlementTierEnterprise && strings.TrimSpace(s.Config.EnterprisePriceID) != "" {
+		return strings.TrimSpace(s.Config.EnterprisePriceID), nil
+	}
+	return "", fmt.Errorf("stripe price not configured for add-on %s", lookupKeys[0])
 }
 
-// UpsertProductAddon adds, upgrades, or removes a modular product add-on line item
-// on the team's Stripe subscription (or starts a Checkout Session if the team has none).
+// UpsertProductAddon adds, upgrades, or removes a per-product plan or the
+// workspace-level Enterprise Platform add-on on the team's unified Stripe subscription
+// (or starts a Checkout Session if the team has none).
 func (s *ServiceImpl) UpsertProductAddon(
 	ctx context.Context,
 	team *entities.Team,
@@ -393,20 +439,58 @@ func (s *ServiceImpl) UpsertProductAddon(
 	tier entities.EntitlementTier,
 	returnURL string,
 ) (string, error) {
-	if !entities.IsValidProduct(prod) {
+	if !entities.IsBillableProduct(prod) {
 		return "", fmt.Errorf("invalid product: %s", prod)
 	}
-	normalizedTier := entities.NormalizeTier(string(tier))
+	var normalizedTier entities.EntitlementTier
+	if prod == entities.ProductPlatform {
+		normalizedTier = entities.NormalizeTier(string(tier))
+		if normalizedTier != entities.EntitlementTierFree {
+			normalizedTier = entities.EntitlementTierEnterprise
+		}
+	} else {
+		normalizedTier = entities.NormalizeProductTier(string(tier))
+	}
 
-	// Removing an add-on (downgrade add-on to FREE / base suite tier)
+	// Removing a product plan / Enterprise Platform add-on (downgrade to FREE)
 	if normalizedTier == entities.EntitlementTierFree {
 		ent, err := s.GetEntitlement(ctx, team.ID, prod)
 		if err != nil {
+			if prod == entities.ProductPlatform {
+				return "", nil
+			}
 			return "", err
 		}
 		if ent.StripeSubscriptionItemID != nil && *ent.StripeSubscriptionItemID != "" {
+			// Check whether this is the only remaining line item on the Stripe subscription.
+			// Stripe forbids deleting the last item on an active subscription; cancel at period end instead.
+			var activeSub *stripe.Subscription
+			if team.StripeCustomerID != nil && *team.StripeCustomerID != "" {
+				iter := s.GetCustomerSubscription(*team.StripeCustomerID)
+				if iter.Next() {
+					candidate := iter.Subscription()
+					if candidate.Status == stripe.SubscriptionStatusActive || candidate.Status == stripe.SubscriptionStatusTrialing {
+						activeSub = candidate
+					}
+				}
+			}
+			if activeSub != nil && activeSub.Items != nil && len(activeSub.Items.Data) <= 1 {
+				updated, err := subscription.Update(activeSub.ID, &stripe.SubscriptionParams{
+					CancelAtPeriodEnd: stripe.Bool(true),
+				})
+				if err != nil {
+					return "", errors.Wrap(err, "failed to schedule subscription cancellation")
+				}
+				_ = s.SyncSubscriptionFromStripe(ctx, team.ID, updated)
+				return "", nil
+			}
 			if _, err := subscriptionitem.Del(*ent.StripeSubscriptionItemID, nil); err != nil {
 				return "", errors.Wrap(err, "failed to remove addon subscription item")
+			}
+			if activeSub != nil {
+				if refreshed, err := s.GetSubscription(activeSub.ID); err == nil {
+					_ = s.SyncSubscriptionFromStripe(ctx, team.ID, refreshed)
+				}
 			}
 		}
 		return "", nil
@@ -423,6 +507,12 @@ func (s *ServiceImpl) UpsertProductAddon(
 		if iter.Next() {
 			activeSub := iter.Subscription()
 			if activeSub.Status == stripe.SubscriptionStatusActive || activeSub.Status == stripe.SubscriptionStatusTrialing {
+				// Clear cancel_at_period_end if the customer is adding/upgrading a product.
+				if activeSub.CancelAtPeriodEnd {
+					_, _ = subscription.Update(activeSub.ID, &stripe.SubscriptionParams{
+						CancelAtPeriodEnd: stripe.Bool(false),
+					})
+				}
 				ent, _ := s.GetEntitlement(ctx, team.ID, prod)
 				if ent != nil && ent.StripeSubscriptionItemID != nil && *ent.StripeSubscriptionItemID != "" {
 					_, err := subscriptionitem.Update(*ent.StripeSubscriptionItemID, &stripe.SubscriptionItemParams{
@@ -450,7 +540,7 @@ func (s *ServiceImpl) UpsertProductAddon(
 		}
 	}
 
-	// Otherwise launch Stripe Checkout for the standalone product add-on.
+	// Otherwise launch Stripe Checkout for the standalone product plan.
 	cs, err := s.CreateCheckoutSessionWithReturn(team, priceID, returnURL, map[string]string{
 		"team_id": strconv.FormatUint(uint64(team.ID), 10),
 		"product": string(prod),
@@ -625,12 +715,20 @@ func (s *ServiceImpl) GetEntitlements(ctx context.Context, teamID uint) ([]entit
 		existingByProd[ent.Product] = *ent
 	}
 
-	// Ensure all 4 products exist
-	if len(existingByProd) < len(entities.AllProducts()) {
+	// Ensure all 4 standalone products exist (default FREE, or legacy team.PaymentPlan if uninitialized)
+	missingCount := 0
+	for _, prod := range entities.AllProducts() {
+		if _, ok := existingByProd[prod]; !ok {
+			missingCount++
+		}
+	}
+	if missingCount > 0 {
 		var team entities.Team
 		baseTier := entities.EntitlementTierFree
-		if err := s.db.WithContext(ctx).Select("payment_plan").First(&team, teamID).Error; err == nil {
-			baseTier = entities.NormalizeTier(string(team.PaymentPlan))
+		if len(existingByProd) == 0 {
+			if err := s.db.WithContext(ctx).Select("payment_plan").First(&team, teamID).Error; err == nil {
+				baseTier = entities.NormalizeProductTier(string(team.PaymentPlan))
+			}
 		}
 		for _, prod := range entities.AllProducts() {
 			if _, ok := existingByProd[prod]; ok {
@@ -640,7 +738,7 @@ func (s *ServiceImpl) GetEntitlements(ctx context.Context, teamID uint) ([]entit
 				TeamID:       teamID,
 				Product:      prod,
 				Tier:         baseTier,
-				Source:       entities.EntitlementSourceSuite,
+				Source:       entities.EntitlementSourceProduct,
 				Enabled:      true,
 				MonthlyQuota: entities.DefaultMonthlyQuota(prod, baseTier),
 				CurrentUsage: 0,
@@ -669,6 +767,23 @@ func (s *ServiceImpl) GetEntitlement(ctx context.Context, teamID uint, prod enti
 	return nil, fmt.Errorf("entitlement not found for product %s", prod)
 }
 
+func (s *ServiceImpl) HasEnterprisePlatform(ctx context.Context, teamID uint) bool {
+	if s.db == nil || teamID == 0 {
+		return false
+	}
+	var ent entities.TeamEntitlement
+	if err := s.db.WithContext(ctx).
+		Where("team_id = ? AND product = ?", teamID, entities.ProductPlatform).
+		First(&ent).Error; err == nil {
+		return entities.NormalizeTier(string(ent.Tier)) == entities.EntitlementTierEnterprise && ent.Enabled
+	}
+	var team entities.Team
+	if err := s.db.WithContext(ctx).Select("payment_plan").First(&team, teamID).Error; err == nil {
+		return entities.NormalizeTier(string(team.PaymentPlan)) == entities.EntitlementTierEnterprise
+	}
+	return false
+}
+
 // SetProductEnabled toggles a product's enabled flag without allowing callers to
 // escalate Tier or MonthlyQuota.
 func (s *ServiceImpl) SetProductEnabled(ctx context.Context, teamID uint, prod entities.ProductSlug, enabled bool) (*entities.TeamEntitlement, error) {
@@ -686,8 +801,9 @@ func (s *ServiceImpl) SetProductEnabled(ctx context.Context, teamID uint, prod e
 	return ent, nil
 }
 
-// SyncSubscriptionFromStripe reconciles TeamSubscription, Team.PaymentPlan, and all
-// 4 TeamEntitlement rows from a multi-item Stripe subscription.
+// SyncSubscriptionFromStripe reconciles TeamSubscription, summary Team.PaymentPlan,
+// all 4 per-product TeamEntitlement rows, and the workspace-level Enterprise Platform
+// entitlement from a multi-item Stripe subscription.
 func (s *ServiceImpl) SyncSubscriptionFromStripe(ctx context.Context, teamID uint, sub *stripe.Subscription) error {
 	if s.db == nil || sub == nil {
 		return nil
@@ -760,37 +876,30 @@ func (s *ServiceImpl) SyncSubscriptionFromStripe(ctx context.Context, teamID uin
 			return err
 		}
 
-		// Sync denormalized Team.PaymentPlan
-		plan := entities.PaymentPlanFree
-		switch baseTier {
-		case entities.EntitlementTierEnterprise:
-			plan = entities.PaymentPlanEnterprise
-		case entities.EntitlementTierPro:
-			plan = entities.PaymentPlanPro
-		}
-		teamUpdates := map[string]any{"payment_plan": plan}
-		if custID != "" {
-			teamUpdates["stripe_customer_id"] = custID
-		}
-		if err := tx.Model(&entities.Team{}).Where("id = ?", teamID).Updates(teamUpdates).Error; err != nil {
-			return err
-		}
-
-		// Reconcile all 4 product entitlements
+		// Reconcile all 4 standalone product entitlements
 		resetAt := nextMonthReset(time.Now().UTC())
 		if periodEnd != nil {
 			resetAt = *periodEnd
 		}
+		baseProdTier := entities.NormalizeProductTier(string(baseTier))
+		highestProdTier := baseProdTier
+
 		for _, prod := range entities.AllProducts() {
-			effectiveTier := baseTier
-			source := entities.EntitlementSourceSuite
+			effectiveTier := baseProdTier
+			source := entities.EntitlementSourceProduct
+			if baseTier != entities.EntitlementTierFree {
+				source = entities.EntitlementSourceSuite
+			}
 			var itemID *string
 
-			if ov, ok := addons[prod]; ok && entities.TierRank(ov.tier) > entities.TierRank(baseTier) {
-				effectiveTier = ov.tier
+			if ov, ok := addons[prod]; ok && entities.TierRank(ov.tier) >= entities.TierRank(baseProdTier) {
+				effectiveTier = entities.NormalizeProductTier(string(ov.tier))
 				source = entities.EntitlementSourceAddon
 				idCopy := ov.itemID
 				itemID = &idCopy
+			}
+			if entities.TierRank(effectiveTier) > entities.TierRank(highestProdTier) {
+				highestProdTier = effectiveTier
 			}
 
 			ent := entities.TeamEntitlement{
@@ -817,6 +926,75 @@ func (s *ServiceImpl) SyncSubscriptionFromStripe(ctx context.Context, teamID uin
 				return err
 			}
 		}
+
+		// Reconcile workspace-level Enterprise Platform add-on
+		platformEntitled := baseTier == entities.EntitlementTierEnterprise
+		var platformItemID *string
+		if ov, ok := addons[entities.ProductPlatform]; ok && ov.tier == entities.EntitlementTierEnterprise {
+			platformEntitled = true
+			idCopy := ov.itemID
+			platformItemID = &idCopy
+		}
+		if platformEntitled {
+			source := entities.EntitlementSourceAddon
+			if platformItemID == nil {
+				source = entities.EntitlementSourceSuite
+			}
+			platEnt := entities.TeamEntitlement{
+				TeamID:                   teamID,
+				Product:                  entities.ProductPlatform,
+				Tier:                     entities.EntitlementTierEnterprise,
+				Source:                   source,
+				Enabled:                  true,
+				StripeSubscriptionItemID: platformItemID,
+				MonthlyQuota:             -1,
+				UsageResetAt:             &resetAt,
+			}
+			if err := tx.Clauses(clause.OnConflict{
+				Columns: []clause.Column{{Name: "team_id"}, {Name: "product"}},
+				DoUpdates: clause.AssignmentColumns([]string{
+					"tier",
+					"source",
+					"enabled",
+					"stripe_subscription_item_id",
+					"monthly_quota",
+					"usage_reset_at",
+					"updated_at",
+				}),
+			}).Create(&platEnt).Error; err != nil {
+				return err
+			}
+		} else {
+			// Downgrade any previously active Enterprise Platform row back to FREE
+			_ = tx.Model(&entities.TeamEntitlement{}).
+				Where("team_id = ? AND product = ?", teamID, entities.ProductPlatform).
+				Updates(map[string]any{
+					"tier":                        entities.EntitlementTierFree,
+					"source":                      entities.EntitlementSourceAddon,
+					"enabled":                     false,
+					"stripe_subscription_item_id": nil,
+					"monthly_quota":               0,
+					"usage_reset_at":              resetAt,
+				}).Error
+		}
+
+		// Sync summary Team.PaymentPlan for backward-compatible display
+		plan := entities.PaymentPlanFree
+		switch {
+		case platformEntitled:
+			plan = entities.PaymentPlanEnterprise
+		case highestProdTier == entities.EntitlementTierScale:
+			plan = entities.PaymentPlanScale
+		case highestProdTier == entities.EntitlementTierPro:
+			plan = entities.PaymentPlanPro
+		}
+		teamUpdates := map[string]any{"payment_plan": plan}
+		if custID != "" {
+			teamUpdates["stripe_customer_id"] = custID
+		}
+		if err := tx.Model(&entities.Team{}).Where("id = ?", teamID).Updates(teamUpdates).Error; err != nil {
+			return err
+		}
 		return nil
 	})
 }
@@ -841,7 +1019,7 @@ func (s *ServiceImpl) DowngradeTeamToFree(ctx context.Context, teamID uint) erro
 				Where("team_id = ? AND product = ?", teamID, prod).
 				Updates(map[string]any{
 					"tier":                        entities.EntitlementTierFree,
-					"source":                      entities.EntitlementSourceSuite,
+					"source":                      entities.EntitlementSourceProduct,
 					"stripe_subscription_item_id": nil,
 					"monthly_quota":               entities.DefaultMonthlyQuota(prod, entities.EntitlementTierFree),
 					"usage_reset_at":              resetAt,
@@ -849,6 +1027,16 @@ func (s *ServiceImpl) DowngradeTeamToFree(ctx context.Context, teamID uint) erro
 				return err
 			}
 		}
+		_ = tx.Model(&entities.TeamEntitlement{}).
+			Where("team_id = ? AND product = ?", teamID, entities.ProductPlatform).
+			Updates(map[string]any{
+				"tier":                        entities.EntitlementTierFree,
+				"source":                      entities.EntitlementSourceAddon,
+				"enabled":                     false,
+				"stripe_subscription_item_id": nil,
+				"monthly_quota":               0,
+				"usage_reset_at":              resetAt,
+			}).Error
 		return nil
 	})
 }
