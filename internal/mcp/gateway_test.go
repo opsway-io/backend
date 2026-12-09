@@ -15,6 +15,7 @@ import (
 func TestCallPantomathMCP_StreamableHTTPSSE(t *testing.T) {
 	var receivedAccept string
 	var receivedTenant string
+	var receivedAuth string
 	var receivedParams ToolCallParams
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -24,6 +25,7 @@ func TestCallPantomathMCP_StreamableHTTPSSE(t *testing.T) {
 		}
 		receivedAccept = r.Header.Get("Accept")
 		receivedTenant = r.Header.Get("X-Opsway-Tenant-ID")
+		receivedAuth = r.Header.Get("Authorization")
 
 		var req JSONRPCRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -39,8 +41,9 @@ func TestCallPantomathMCP_StreamableHTTPSSE(t *testing.T) {
 	defer srv.Close()
 
 	gw := NewGateway(GatewayConfig{
-		PantomathURL:     srv.URL,
-		PantomathEnabled: true,
+		LogSearchAgentKey: "pantomath-internal-key",
+		PantomathURL:      srv.URL,
+		PantomathEnabled:  true,
 	}, nil, nil, nil, nil, nil)
 
 	res, err := gw.CallTool(context.Background(), 42, "pantomath.ask_codebase", map[string]interface{}{
@@ -55,6 +58,9 @@ func TestCallPantomathMCP_StreamableHTTPSSE(t *testing.T) {
 	}
 	if receivedTenant != "team_42" {
 		t.Fatalf("expected X-Opsway-Tenant-ID team_42, got %q", receivedTenant)
+	}
+	if receivedAuth != "Bearer pantomath-internal-key" {
+		t.Fatalf("expected Authorization Bearer pantomath-internal-key, got %q", receivedAuth)
 	}
 	if receivedParams.Name != "ask_pantomath" {
 		t.Fatalf("expected upstream tool ask_pantomath, got %q", receivedParams.Name)

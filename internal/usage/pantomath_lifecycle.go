@@ -382,17 +382,24 @@ func (g *Guard) upsertLifecycle(ctx context.Context, row *entities.PantomathProd
 
 func (g *Guard) purgePantomathProduct(ctx context.Context, teamID uint, product string) bool {
 	pantoURL := ""
+	agentKey := ""
 	if svc, ok := g.usageSvc.(*serviceImpl); ok {
 		pantoURL = svc.pantomathURL
+		agentKey = strings.TrimSpace(svc.logSearchAgentKey)
 	}
 	if pantoURL == "" {
 		return false
 	}
-	u := fmt.Sprintf("%s/v1/products/%s/purge?tenant=team_%d", pantoURL, product, teamID)
+	tenant := fmt.Sprintf("team_%d", teamID)
+	u := fmt.Sprintf("%s/v1/products/%s/purge?tenant=%s", pantoURL, product, tenant)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, nil)
 	if err != nil {
 		return false
 	}
+	if agentKey != "" {
+		req.Header.Set("Authorization", "Bearer "+agentKey)
+	}
+	req.Header.Set("X-Opsway-Tenant-ID", tenant)
 	resp, err := g.httpClient.Do(req)
 	if err != nil {
 		if g.logger != nil {

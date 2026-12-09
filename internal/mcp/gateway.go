@@ -851,6 +851,9 @@ func (g *gatewayImpl) callPantomathMCP(ctx context.Context, teamID uint, toolNam
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Accept", "application/json, text/event-stream")
 			req.Header.Set("X-Opsway-Tenant-ID", tenantID)
+			if key := strings.TrimSpace(g.cfg.LogSearchAgentKey); key != "" {
+				req.Header.Set("Authorization", "Bearer "+key)
+			}
 
 			resp, err := g.httpClient.Do(req)
 			if err != nil {

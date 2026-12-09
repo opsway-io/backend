@@ -1218,6 +1218,9 @@ func (h *Handlers) createOrIndexPantomathProduct(c hs.AuthenticatedContext, team
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Opsway-Tenant-ID", tenant)
+	if key := strings.TrimSpace(h.InternalAgentKey); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
@@ -1349,6 +1352,9 @@ func (h *Handlers) PostSyncPantomathProduct(c hs.AuthenticatedContext) error {
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Opsway-Tenant-ID", tenant)
+	if key := strings.TrimSpace(h.InternalAgentKey); key != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+key)
+	}
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(httpReq)
@@ -1398,6 +1404,9 @@ func (h *Handlers) DeletePantomathProductRepo(c hs.AuthenticatedContext) error {
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Opsway-Tenant-ID", tenant)
+	if key := strings.TrimSpace(h.InternalAgentKey); key != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+key)
+	}
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(httpReq)

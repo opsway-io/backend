@@ -419,6 +419,9 @@ func (s *serviceImpl) fetchPantomathUsageForTenant(ctx context.Context, tenant s
 	if err != nil {
 		return nil, err
 	}
+	if apiKey := strings.TrimSpace(s.logSearchAgentKey); apiKey != "" {
+		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", apiKey))
+	}
 	if tenant != "" {
 		req.Header.Set("X-Opsway-Tenant-ID", tenant)
 	}

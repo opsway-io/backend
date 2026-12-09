@@ -231,3 +231,69 @@ func TestGetTeamUsage_PullsRemoteMonitoringSnapshotAndFallsBack(t *testing.T) {
 		t.Fatalf("expected fallback to local monitor count 1, got %v", fallbackRes.Products.Monitoring.Quotas[0].Used)
 	}
 }
+
+func TestFetchPantomathUsageAndPurge_SendInternalAuthHeader(t *testing.T) {
+	var gotUsageAuth, gotUsageTenant string
+	var gotPurgeAuth, gotPurgeTenant string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/usage":
+			gotUsageAuth = r.Header.Get("Authorization")
+			gotUsageTenant = r.Header.Get("X-Opsway-Tenant-ID")
+			if gotUsageAuth != "Bearer test-internal-key" {
+				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"tenant":           "team_7",
+				"indexed_products": 2,
+				"indexed_repos":    5,
+				"vector_chunks":    1234,
+				"products": []map[string]interface{}{
+					{"product": "hub", "repo_count": 2, "vector_chunks": 800, "source": "indexed"},
+					{"product": "log_search", "repo_count": 3, "vector_chunks": 434, "source": "indexed"},
+				},
+			})
+		case "/v1/products/hub/purge":
+			gotPurgeAuth = r.Header.Get("Authorization")
+			gotPurgeTenant = r.Header.Get("X-Opsway-Tenant-ID")
+			if gotPurgeAuth != "Bearer test-internal-key" {
+				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"product":"hub","droppedCollections":1}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	svc := NewService(nil, nil, nil, "", "test-internal-key", srv.URL, nil).(*serviceImpl)
+	res := svc.fetchPantomathUsage(context.Background(), 7)
+	if res == nil {
+		t.Fatalf("expected non-nil pantomath usage response")
+	}
+	if gotUsageAuth != "Bearer test-internal-key" {
+		t.Fatalf("expected Authorization Bearer test-internal-key, got %q", gotUsageAuth)
+	}
+	if gotUsageTenant != "team_7" {
+		t.Fatalf("expected X-Opsway-Tenant-ID team_7, got %q", gotUsageTenant)
+	}
+	if res.IndexedProducts != 2 || len(res.Products) != 2 {
+		t.Fatalf("expected 2 indexed products, got %+v", res)
+	}
+
+	guard := &Guard{usageSvc: svc, httpClient: srv.Client()}
+	if ok := guard.purgePantomathProduct(context.Background(), 7, "hub"); !ok {
+		t.Fatalf("expected purgePantomathProduct to succeed")
+	}
+	if gotPurgeAuth != "Bearer test-internal-key" {
+		t.Fatalf("expected purge Authorization Bearer test-internal-key, got %q", gotPurgeAuth)
+	}
+	if gotPurgeTenant != "team_7" {
+		t.Fatalf("expected purge X-Opsway-Tenant-ID team_7, got %q", gotPurgeTenant)
+	}
+}
