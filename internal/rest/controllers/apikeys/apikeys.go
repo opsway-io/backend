@@ -1,11 +1,13 @@
 package apikeys
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/labstack/echo/v4"
+	"github.com/opsway-io/backend/internal/apikey"
 	"github.com/opsway-io/backend/internal/entities"
 	hs "github.com/opsway-io/backend/internal/rest/handlers"
 	"github.com/opsway-io/backend/internal/rest/helpers"
@@ -116,6 +118,9 @@ func (h *Handlers) PostApiKey(c hs.AuthenticatedContext) error {
 
 	plaintextKey, err := h.ApiKeyService.CreateWithOptions(c.Request().Context(), req.TeamID, req.Name, req.Scopes, expiresAt)
 	if err != nil {
+		if errors.Is(err, apikey.ErrInvalidScope) {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
 		c.Log.WithError(err).Error("failed to create api key")
 		return echo.ErrInternalServerError
 	}

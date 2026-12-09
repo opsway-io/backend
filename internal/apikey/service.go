@@ -6,13 +6,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/opsway-io/backend/internal/entities"
 )
 
-var ErrKeyExpired = errors.New("api key has expired")
+var (
+	ErrKeyExpired   = errors.New("api key has expired")
+	ErrInvalidScope = errors.New("invalid api key scope")
+)
 
 type Service interface {
 	Create(ctx context.Context, teamID uint, name string) (plaintextKey string, err error)
@@ -32,9 +36,9 @@ func NewService(repository Repository) Service {
 	}
 }
 
-func normalizeScopes(scopes []string) []string {
+func normalizeScopes(scopes []string) ([]string, error) {
 	if len(scopes) == 0 {
-		return []string{"all"}
+		return []string{"all"}, nil
 	}
 	allowed := map[string]bool{
 		"all":    true,
@@ -47,15 +51,15 @@ func normalizeScopes(scopes []string) []string {
 	seen := make(map[string]bool)
 	for _, raw := range scopes {
 		s := strings.ToLower(strings.TrimSpace(raw))
-		if allowed[s] && !seen[s] {
+		if !allowed[s] {
+			return nil, fmt.Errorf("%w: %q", ErrInvalidScope, raw)
+		}
+		if !seen[s] {
 			seen[s] = true
 			out = append(out, s)
 		}
 	}
-	if len(out) == 0 {
-		return []string{"all"}
-	}
-	return out
+	return out, nil
 }
 
 func (s *ServiceImpl) Create(ctx context.Context, teamID uint, name string) (string, error) {
@@ -63,6 +67,11 @@ func (s *ServiceImpl) Create(ctx context.Context, teamID uint, name string) (str
 }
 
 func (s *ServiceImpl) CreateWithOptions(ctx context.Context, teamID uint, name string, scopes []string, expiresAt *time.Time) (string, error) {
+	normalizedScopes, err := normalizeScopes(scopes)
+	if err != nil {
+		return "", err
+	}
+
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
@@ -82,7 +91,7 @@ func (s *ServiceImpl) CreateWithOptions(ctx context.Context, teamID uint, name s
 		Name:      name,
 		Prefix:    prefix,
 		KeyHash:   keyHash,
-		Scopes:    normalizeScopes(scopes),
+		Scopes:    normalizedScopes,
 		ExpiresAt: expiresAt,
 	}
 

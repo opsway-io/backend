@@ -452,11 +452,6 @@ func (s *serviceImpl) fetchPantomathUsage(ctx context.Context, teamID uint) *pan
 		}
 		return nil
 	}
-	if res != nil && res.IndexedProducts == 0 && res.VectorChunks == 0 {
-		if fallback, err := s.fetchPantomathUsageForTenant(ctx, ""); err == nil && fallback != nil && (fallback.IndexedProducts > 0 || fallback.VectorChunks > 0) {
-			return fallback
-		}
-	}
 	return res
 }
 
@@ -526,12 +521,6 @@ func (s *serviceImpl) fetchLogSearchUsage(ctx context.Context, teamID uint, from
 			s.logger.WithError(err).Warn("failed to fetch log-search usage")
 		}
 		return nil
-	}
-	// If no team-scoped logs were found, also check the default cluster tenant (e.g. Vector default tenant_123).
-	if res != nil && res.EventsIngested == 0 {
-		if fallback, err := s.fetchLogSearchUsageForTenant(ctx, "", from, to); err == nil && fallback != nil && fallback.EventsIngested > 0 {
-			return fallback
-		}
 	}
 	return res
 }

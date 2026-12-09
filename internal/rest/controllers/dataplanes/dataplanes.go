@@ -1,7 +1,9 @@
 package dataplanes
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/labstack/echo/v4"
+	auth "github.com/opsway-io/backend/internal/authentication"
 	"github.com/opsway-io/backend/internal/dataplane"
 	"github.com/opsway-io/backend/internal/entities"
 	hs "github.com/opsway-io/backend/internal/rest/handlers"
@@ -80,6 +83,21 @@ type PutDataPlaneRequest struct {
 	Region      string `json:"region"`
 }
 
+func (h *Handlers) requireEnterpriseBYOC(c hs.AuthenticatedContext, teamID uint) error {
+	if h.BillingService == nil {
+		return nil
+	}
+	ctx := c.Request().Context()
+	isOwner := false
+	if h.PlatformService != nil {
+		isOwner, _ = h.PlatformService.IsPlatformOwner(ctx, c.UserID)
+	}
+	if !isOwner && !h.BillingService.HasEnterprisePlatform(ctx, teamID) {
+		return echo.NewHTTPError(http.StatusPaymentRequired, "BYOC Data Plane requires the Enterprise Platform add-on")
+	}
+	return nil
+}
+
 // PutTeamProductDataPlane switches between Model 1 (managed_saas) and Model 2 (byoc_tunnel).
 func (h *Handlers) PutTeamProductDataPlane(c hs.AuthenticatedContext) error {
 	teamID, err := parseTeamIDParam(c)
@@ -95,14 +113,9 @@ func (h *Handlers) PutTeamProductDataPlane(c hs.AuthenticatedContext) error {
 		return echo.ErrBadRequest
 	}
 	mode := entities.NormalizeDataPlaneMode(req.Mode)
-	if mode == entities.DataPlaneModeBYOCTunnel && h.BillingService != nil {
-		ctx := c.Request().Context()
-		isOwner := false
-		if h.PlatformService != nil {
-			isOwner, _ = h.PlatformService.IsPlatformOwner(ctx, c.UserID)
-		}
-		if !isOwner && !h.BillingService.HasEnterprisePlatform(ctx, teamID) {
-			return echo.NewHTTPError(http.StatusPaymentRequired, "BYOC Data Plane requires the Enterprise Platform add-on")
+	if mode == entities.DataPlaneModeBYOCTunnel {
+		if err := h.requireEnterpriseBYOC(c, teamID); err != nil {
+			return err
 		}
 	}
 	res, err := h.DataPlaneService.Configure(c.Request().Context(), teamID, product, dataplane.ConfigureInput{
@@ -128,6 +141,9 @@ func (h *Handlers) PostRotateDataPlaneToken(c hs.AuthenticatedContext) error {
 	}
 	product, err := parseProductParam(c)
 	if err != nil {
+		return err
+	}
+	if err := h.requireEnterpriseBYOC(c, teamID); err != nil {
 		return err
 	}
 	res, err := h.DataPlaneService.RotateToken(c.Request().Context(), teamID, product)
@@ -197,6 +213,56 @@ func (h *Handlers) GetRelayConnect(c echo.Context) error {
 	return nil
 }
 
+func (h *Handlers) mintProxySessionToken(ctx context.Context, userID, teamID uint, teamRole *entities.TeamRole) (string, error) {
+	if h.AuthenticationService == nil {
+		return "", errors.New("authentication service unavailable")
+	}
+
+	roleStr := string(entities.TeamRoleMember)
+	if teamRole != nil && *teamRole != "" {
+		roleStr = string(*teamRole)
+	} else if h.TeamService != nil && userID > 0 {
+		if r, err := h.TeamService.GetUserRole(ctx, teamID, userID); err == nil && r != nil {
+			roleStr = string(*r)
+		}
+	}
+
+	plan := string(entities.PaymentPlanFree)
+	if h.TeamService != nil {
+		if t, err := h.TeamService.GetByID(ctx, teamID); err == nil && t != nil {
+			plan = string(entities.NormalizePaymentPlan(t.PaymentPlan))
+		}
+	}
+
+	entMap := map[string]auth.ProductEntitlementClaim{}
+	if h.EntitlementService != nil {
+		if list, err := h.EntitlementService.GetEntitlements(ctx, teamID); err == nil {
+			for _, item := range list {
+				entMap[string(item.Product)] = auth.ProductEntitlementClaim{
+					Enabled: item.Enabled,
+					Tier:    string(entities.NormalizeTier(string(item.Tier))),
+				}
+			}
+		}
+	}
+
+	isPlatformOwner := false
+	if h.PlatformService != nil && userID > 0 {
+		isPlatformOwner, _ = h.PlatformService.IsPlatformOwner(ctx, userID)
+	}
+
+	tok, _, err := h.AuthenticationService.GenerateProductSessionToken(ctx, auth.ProductSessionClaims{
+		UserID:          userID,
+		TeamID:          teamID,
+		TenantID:        fmt.Sprintf("team_%d", teamID),
+		Role:            roleStr,
+		Plan:            plan,
+		IsPlatformOwner: isPlatformOwner,
+		Entitlements:    entMap,
+	})
+	return tok, err
+}
+
 // ProxyToDataPlane forwards an authenticated browser/UI API request over the team's live BYOC reverse tunnel.
 func (h *Handlers) ProxyToDataPlane(c hs.AuthenticatedContext) error {
 	teamID, err := parseTeamIDParam(c)
@@ -214,6 +280,22 @@ func (h *Handlers) ProxyToDataPlane(c hs.AuthenticatedContext) error {
 		return echo.ErrBadRequest
 	}
 
+	headers := c.Request().Header.Clone()
+	if strings.TrimSpace(headers.Get("Authorization")) == "" && h.AuthenticationService != nil {
+		tok, mintErr := h.mintProxySessionToken(c.Request().Context(), c.UserID, teamID, c.TeamRole)
+		if mintErr != nil {
+			h.Logger.WithError(mintErr).WithFields(map[string]interface{}{
+				"teamId":  teamID,
+				"userId":  c.UserID,
+				"product": product,
+			}).Error("failed to mint RS256 product session token for BYOC proxy")
+			return echo.ErrInternalServerError
+		}
+		if strings.TrimSpace(tok) != "" {
+			headers.Set("Authorization", "Bearer "+strings.TrimSpace(tok))
+		}
+	}
+
 	resp, err := h.DataPlaneService.ProxyHTTP(
 		c.Request().Context(),
 		teamID,
@@ -221,7 +303,7 @@ func (h *Handlers) ProxyToDataPlane(c hs.AuthenticatedContext) error {
 		c.Request().Method,
 		subPath,
 		c.Request().URL.RawQuery,
-		c.Request().Header,
+		headers,
 		bodyBytes,
 	)
 	if err != nil {

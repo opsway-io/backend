@@ -77,6 +77,7 @@ type Service interface {
 
 	// DB-backed Entitlements, Subscription State & Webhook Idempotency
 	RecordWebhookEvent(ctx context.Context, eventID, eventType string) (alreadyProcessed bool, err error)
+	DeleteWebhookEvent(ctx context.Context, eventID string) error
 	GetSubscriptionRecord(ctx context.Context, teamID uint) (*entities.TeamSubscription, error)
 	GetEntitlements(ctx context.Context, teamID uint) ([]entities.TeamEntitlement, error)
 	GetEntitlement(ctx context.Context, teamID uint, prod entities.ProductSlug) (*entities.TeamEntitlement, error)
@@ -670,6 +671,13 @@ func (s *ServiceImpl) RecordWebhookEvent(ctx context.Context, eventID, eventType
 		return false, res.Error
 	}
 	return res.RowsAffected == 0, nil
+}
+
+func (s *ServiceImpl) DeleteWebhookEvent(ctx context.Context, eventID string) error {
+	if s.db == nil || strings.TrimSpace(eventID) == "" {
+		return nil
+	}
+	return s.db.WithContext(ctx).Where("event_id = ?", eventID).Delete(&entities.StripeWebhookEvent{}).Error
 }
 
 func (s *ServiceImpl) GetSubscriptionRecord(ctx context.Context, teamID uint) (*entities.TeamSubscription, error) {

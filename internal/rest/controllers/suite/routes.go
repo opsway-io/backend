@@ -11,6 +11,7 @@ import (
 	"github.com/opsway-io/backend/internal/mcp"
 	"github.com/opsway-io/backend/internal/notification/email"
 	"github.com/opsway-io/backend/internal/rest/handlers"
+	mw "github.com/opsway-io/backend/internal/rest/middleware"
 	"github.com/opsway-io/backend/internal/team"
 	"github.com/opsway-io/backend/internal/usage"
 	"github.com/opsway-io/backend/internal/user"
@@ -26,6 +27,8 @@ type Handlers struct {
 	EmailSender          email.Sender
 	LifecyclePublisher   hubcontrol.LifecyclePublisher
 	MCPGateway           mcp.Gateway
+	DataPlaneRouter      mcp.DataPlaneRouter
+	BYOCTokenMinter      mcp.TokenMinter
 	ApiKeyService        apikey.Service
 	UsageService         usage.Service
 	UsageGuard           *usage.Guard
@@ -53,7 +56,7 @@ func Register(
 	pantomathURL string,
 	productGuard func(entities.ProductSlug) func(echo.HandlerFunc) echo.HandlerFunc,
 	sessionMiddlewares ...echo.MiddlewareFunc,
-) {
+) *Handlers {
 	if pantomathURL == "" {
 		pantomathURL = "http://pantomath.pantomath.svc.cluster.local:8000"
 	}
@@ -75,10 +78,22 @@ func Register(
 	}
 
 	AuthHandler := handlers.AuthenticatedHandlerFactory(logger)
+	AllowedRoles := mw.RoleGuardFactory(logger, teamService)
+	adminOnly := AllowedRoles(mw.UserRoleOwner, mw.UserRoleAdmin)
+	withAdmin := func(extra ...echo.MiddlewareFunc) []echo.MiddlewareFunc {
+		out := make([]echo.MiddlewareFunc, 0, 1+len(extra))
+		out = append(out, adminOnly)
+		out = append(out, extra...)
+		return out
+	}
 
-	// Unified MCP Gateway endpoint (supports API Key or Bearer Token)
+	// Unified MCP Gateway endpoint (supports API Key or Internal Agent Key)
 	root.POST("/mcp", h.PostMCPGateway)
-	root.GET("/mcp/tools", h.GetMCPTools)
+	mcpToolsSession := AuthHandler(h.GetMCPToolsAuthenticated)
+	if len(sessionMiddlewares) > 0 {
+		mcpToolsSession = sessionMiddlewares[0](mcpToolsSession)
+	}
+	root.GET("/mcp/tools", h.GetMCPToolsWithApiKeyOrSession(mcpToolsSession))
 
 	// BYOA External Agent Callback (authenticated via investigation UUID & team/incident)
 	root.POST("/teams/:teamId/incidents/:incidentId/investigations/:uuid/callback", h.PostByoaCallback)
@@ -98,37 +113,37 @@ func Register(
 
 	// Modular Product Entitlements & Usage Monitoring
 	teamGroup.GET("/entitlements", AuthHandler(h.GetEntitlements))
-	teamGroup.PUT("/entitlements", AuthHandler(h.PutEntitlement))
+	teamGroup.PUT("/entitlements", AuthHandler(h.PutEntitlement), adminOnly)
 	teamGroup.GET("/usage", AuthHandler(h.GetTeamUsage))
-	teamGroup.PUT("/overage-settings", AuthHandler(h.PutOverageSettings))
+	teamGroup.PUT("/overage-settings", AuthHandler(h.PutOverageSettings), adminOnly)
 	teamGroup.GET("/retention-settings", AuthHandler(h.GetRetentionSettings))
-	teamGroup.PUT("/retention-settings", AuthHandler(h.PutRetentionSettings))
+	teamGroup.PUT("/retention-settings", AuthHandler(h.PutRetentionSettings), adminOnly)
 	teamGroup.GET("/log-settings", AuthHandler(h.GetLogSettings), logSearchMW...)
-	teamGroup.PUT("/log-settings", AuthHandler(h.PutLogSettings), logSearchMW...)
-	teamGroup.PUT("/pantomath/active-product", AuthHandler(h.PutActivePantomathProduct), pantomathMW...)
+	teamGroup.PUT("/log-settings", AuthHandler(h.PutLogSettings), withAdmin(logSearchMW...)...)
+	teamGroup.PUT("/pantomath/active-product", AuthHandler(h.PutActivePantomathProduct), withAdmin(pantomathMW...)...)
 	teamGroup.POST("/pantomath/query", AuthHandler(h.PostPantomathQuery), pantomathMW...)
-	teamGroup.POST("/pantomath/products", AuthHandler(h.PostCreatePantomathProduct), pantomathMW...)
-	teamGroup.DELETE("/pantomath/products/:product", AuthHandler(h.DeletePantomathProduct), pantomathMW...)
-	teamGroup.POST("/pantomath/products/:product/sync", AuthHandler(h.PostSyncPantomathProduct), pantomathMW...)
-	teamGroup.POST("/pantomath/products/:product/repos", AuthHandler(h.PostAddPantomathProductRepos), pantomathMW...)
+	teamGroup.POST("/pantomath/products", AuthHandler(h.PostCreatePantomathProduct), withAdmin(pantomathMW...)...)
+	teamGroup.DELETE("/pantomath/products/:product", AuthHandler(h.DeletePantomathProduct), withAdmin(pantomathMW...)...)
+	teamGroup.POST("/pantomath/products/:product/sync", AuthHandler(h.PostSyncPantomathProduct), withAdmin(pantomathMW...)...)
+	teamGroup.POST("/pantomath/products/:product/repos", AuthHandler(h.PostAddPantomathProductRepos), withAdmin(pantomathMW...)...)
 	teamGroup.GET("/pantomath/products/:product/repos", AuthHandler(h.GetPantomathProductRepos), pantomathMW...)
-	teamGroup.DELETE("/pantomath/products/:product/repos", AuthHandler(h.DeletePantomathProductRepo), pantomathMW...)
+	teamGroup.DELETE("/pantomath/products/:product/repos", AuthHandler(h.DeletePantomathProductRepo), withAdmin(pantomathMW...)...)
 
 	// Cross-Product Service Catalog
 	teamGroup.GET("/service-catalog", AuthHandler(h.GetServiceCatalog))
 	teamGroup.GET("/service-catalog/resources", AuthHandler(h.GetServiceCatalogResources))
-	teamGroup.POST("/service-catalog", AuthHandler(h.PostServiceCatalogItem))
-	teamGroup.PUT("/service-catalog/:serviceId", AuthHandler(h.PutServiceCatalogItem))
-	teamGroup.DELETE("/service-catalog/:serviceId", AuthHandler(h.DeleteServiceCatalogItem))
+	teamGroup.POST("/service-catalog", AuthHandler(h.PostServiceCatalogItem), adminOnly)
+	teamGroup.PUT("/service-catalog/:serviceId", AuthHandler(h.PutServiceCatalogItem), adminOnly)
+	teamGroup.DELETE("/service-catalog/:serviceId", AuthHandler(h.DeleteServiceCatalogItem), adminOnly)
 
 	// Autonomous Agent Configuration & Multi-Product Trigger Rules
 	teamGroup.GET("/agent-config", AuthHandler(h.GetAgentConfig), agentMW...)
-	teamGroup.PUT("/agent-config", AuthHandler(h.PutAgentConfig), agentMW...)
-	teamGroup.POST("/agent-config/test-notification", AuthHandler(h.PostTestAgentNotification), agentMW...)
+	teamGroup.PUT("/agent-config", AuthHandler(h.PutAgentConfig), withAdmin(agentMW...)...)
+	teamGroup.POST("/agent-config/test-notification", AuthHandler(h.PostTestAgentNotification), withAdmin(agentMW...)...)
 	teamGroup.GET("/agent-triggers", AuthHandler(h.GetAgentTriggers), agentMW...)
-	teamGroup.POST("/agent-triggers", AuthHandler(h.PostAgentTrigger), agentMW...)
-	teamGroup.PUT("/agent-triggers/:ruleId", AuthHandler(h.PutAgentTrigger), agentMW...)
-	teamGroup.DELETE("/agent-triggers/:ruleId", AuthHandler(h.DeleteAgentTrigger), agentMW...)
+	teamGroup.POST("/agent-triggers", AuthHandler(h.PostAgentTrigger), withAdmin(agentMW...)...)
+	teamGroup.PUT("/agent-triggers/:ruleId", AuthHandler(h.PutAgentTrigger), withAdmin(agentMW...)...)
+	teamGroup.DELETE("/agent-triggers/:ruleId", AuthHandler(h.DeleteAgentTrigger), withAdmin(agentMW...)...)
 
 	// Allow both scoped Team API Keys ("Bearer opsway_...") and authenticated user sessions on /agent-events
 	if len(sessionMiddlewares) > 0 {
@@ -161,9 +176,11 @@ func Register(
 	teamGroup.GET("/investigations", AuthHandler(h.GetTeamInvestigations), agentMW...)
 	teamGroup.GET("/incidents/:incidentId/investigations", AuthHandler(h.GetIncidentInvestigations), agentMW...)
 	teamGroup.POST("/incidents/:incidentId/investigations", AuthHandler(h.PostTriggerInvestigation), agentMW...)
-	teamGroup.POST("/investigations/:investigationId/remediations/:actionId/approve", AuthHandler(h.PostApproveRemediation), agentMW...)
-	teamGroup.POST("/investigations/:investigationId/remediations/:actionId/reject", AuthHandler(h.PostRejectRemediation), agentMW...)
+	teamGroup.POST("/investigations/:investigationId/remediations/:actionId/approve", AuthHandler(h.PostApproveRemediation), withAdmin(agentMW...)...)
+	teamGroup.POST("/investigations/:investigationId/remediations/:actionId/reject", AuthHandler(h.PostRejectRemediation), withAdmin(agentMW...)...)
 
 	// Log-Search Federation Proxy for Dashboard / Service Auto-Discovery
 	teamGroup.GET("/logs/services", AuthHandler(h.GetLogSearchServices), logSearchMW...)
+
+	return h
 }

@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 
 	"github.com/labstack/echo/v4"
@@ -125,6 +126,39 @@ func Register(
 	if mcpGatewayCfg.PantomathURL == "" {
 		mcpGatewayCfg.PantomathURL = "http://pantomath.pantomath.svc.cluster.local:8000"
 	}
+	entitlementService := entitlement.NewService(db)
+	mintBYOCTeamToken := func(ctx context.Context, teamID uint) (string, error) {
+		if authenticationService == nil {
+			return "", fmt.Errorf("authentication service unavailable")
+		}
+		plan := string(entities.PaymentPlanFree)
+		if teamService != nil {
+			if t, err := teamService.GetByID(ctx, teamID); err == nil && t != nil {
+				plan = string(entities.NormalizePaymentPlan(t.PaymentPlan))
+			}
+		}
+		entMap := map[string]auth.ProductEntitlementClaim{}
+		if entitlementService != nil {
+			if list, err := entitlementService.GetEntitlements(ctx, teamID); err == nil {
+				for _, item := range list {
+					entMap[string(item.Product)] = auth.ProductEntitlementClaim{
+						Enabled: item.Enabled,
+						Tier:    string(entities.NormalizeTier(string(item.Tier))),
+					}
+				}
+			}
+		}
+		tok, _, err := authenticationService.GenerateProductSessionToken(ctx, auth.ProductSessionClaims{
+			UserID:       0,
+			TeamID:       teamID,
+			TenantID:     fmt.Sprintf("team_%d", teamID),
+			Role:         string(entities.TeamRoleAdmin),
+			Plan:         plan,
+			Entitlements: entMap,
+		})
+		return tok, err
+	}
+
 	mcpGateway := mcp.NewGateway(
 		mcpGatewayCfg,
 		db,
@@ -135,6 +169,7 @@ func Register(
 	)
 	dataPlaneService := dataplane.NewService(db, logger)
 	mcpGateway.SetDataPlaneRouter(dataPlaneService)
+	mcpGateway.SetTokenMinter(mintBYOCTeamToken)
 	if agentLLMClient == nil {
 		agentLLMClient = llm.NewClient("", "", "")
 	}
@@ -199,7 +234,6 @@ func Register(
 	healthz.Register(root, logger)
 
 	// Hub Control Plane services (decoupled from Monitoring & Autonomous Agents)
-	entitlementService := entitlement.NewService(db)
 	catalogService := catalog.NewService(db)
 	if mcpGatewayCfg.MonitoringURL != "" {
 		catalogService.SetMonitoringConfig(mcpGatewayCfg.MonitoringURL, monitoringInternalKey)
@@ -219,6 +253,7 @@ func Register(
 
 	// Teams
 
+	AllowedRoles := middleware.RoleGuardFactory(logger, teamService)
 	teamsGroup := teams.Register(authRoot, logger, teamService, userService, billingService, escalationService, lifecyclePublisher)
 	teamsGroup.GET("/audit-logs", func(c echo.Context) error {
 		teamID, err := strconv.ParseUint(c.Param("teamId"), 10, 64)
@@ -235,10 +270,10 @@ func Register(
 			"logs":  logs,
 			"total": total,
 		})
-	})
+	}, AllowedRoles(middleware.UserRoleOwner, middleware.UserRoleAdmin))
 
 	// BYOC Data Planes & Outbound Reverse-Tunnel Relay Broker
-	dataplanes.Register(root, teamsGroup, logger.WithField("module", "dataplanes"), dataPlaneService, teamService, billingService, platformService)
+	dataplanes.Register(root, teamsGroup, logger.WithField("module", "dataplanes"), dataPlaneService, teamService, billingService, platformService, authenticationService, entitlementService)
 
 	// API Keys
 
@@ -286,7 +321,7 @@ func Register(
 	metrics.Register(root, logger, checkService, apiKeyService, db)
 
 	TeamGuard := middleware.TeamGuardFactory(logger, teamService)
-	suite.Register(
+	suiteHandlers := suite.Register(
 		root,
 		teamsGroup,
 		logger.WithField("module", "suite"),
@@ -307,4 +342,6 @@ func Register(
 		AuthGuard(),
 		TeamGuard(),
 	)
+	suiteHandlers.DataPlaneRouter = dataPlaneService
+	suiteHandlers.BYOCTokenMinter = mintBYOCTeamToken
 }

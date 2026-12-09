@@ -101,4 +101,12 @@ func TestAPIKeyCreateScopesExpiryAndTouch(t *testing.T) {
 	if _, err := svc.GetByPlaintext(ctx, expiredPlain); !errors.Is(err, ErrKeyExpired) {
 		t.Fatalf("expected ErrKeyExpired, got %v", err)
 	}
+
+	// Unrecognized scopes must return ErrInvalidScope rather than silently falling back to ["all"]
+	if _, err := svc.CreateWithOptions(ctx, 7, "Bad Scope", []string{"unknown_scope"}, nil); !errors.Is(err, ErrInvalidScope) {
+		t.Fatalf("expected ErrInvalidScope for unknown_scope, got %v", err)
+	}
+	if _, err := svc.CreateWithOptions(ctx, 7, "Mixed Bad Scope", []string{"ingest", "root"}, nil); !errors.Is(err, ErrInvalidScope) {
+		t.Fatalf("expected ErrInvalidScope for mixed unknown scope, got %v", err)
+	}
 }

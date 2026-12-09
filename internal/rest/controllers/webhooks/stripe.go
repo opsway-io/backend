@@ -1,6 +1,7 @@
 package webhooks
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -30,11 +31,27 @@ func (h *Handlers) handleWebhook(c hs.StripeContext) error {
 
 	ctx := c.Request().Context()
 
-	// Deduplicate retried webhook deliveries idempotently
-	if alreadyProcessed, err := h.BillingService.RecordWebhookEvent(ctx, event.ID, string(event.Type)); err == nil && alreadyProcessed {
-		c.Log.WithField("event_id", event.ID).Debug("duplicate stripe webhook event ignored")
-		return c.NoContent(http.StatusOK)
+	// Deduplicate retried webhook deliveries idempotently, releasing the dedup record if
+	// processing fails so Stripe retries are not silently dropped.
+	recorded := false
+	if alreadyProcessed, err := h.BillingService.RecordWebhookEvent(ctx, event.ID, string(event.Type)); err == nil {
+		if alreadyProcessed {
+			c.Log.WithField("event_id", event.ID).Debug("duplicate stripe webhook event ignored")
+			return c.NoContent(http.StatusOK)
+		}
+		recorded = true
 	}
+
+	succeeded := false
+	defer func() {
+		if recorded && !succeeded {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if delErr := h.BillingService.DeleteWebhookEvent(cleanupCtx, event.ID); delErr != nil {
+				c.Log.WithError(delErr).WithField("event_id", event.ID).Warn("failed to clear stripe webhook dedup record after error")
+			}
+		}
+	}()
 
 	switch event.Type {
 	case "checkout.session.completed":
@@ -44,6 +61,7 @@ func (h *Handlers) handleWebhook(c hs.StripeContext) error {
 			return echo.ErrBadRequest
 		}
 		if session.Subscription == nil || session.Subscription.ID == "" {
+			succeeded = true
 			return c.NoContent(http.StatusOK)
 		}
 
@@ -98,6 +116,7 @@ func (h *Handlers) handleWebhook(c hs.StripeContext) error {
 			return echo.ErrBadRequest
 		}
 		if sub.Customer == nil || sub.Customer.ID == "" {
+			succeeded = true
 			return c.NoContent(http.StatusOK)
 		}
 
@@ -129,6 +148,7 @@ func (h *Handlers) handleWebhook(c hs.StripeContext) error {
 			return echo.ErrBadRequest
 		}
 		if sub.Customer == nil || sub.Customer.ID == "" {
+			succeeded = true
 			return c.NoContent(http.StatusOK)
 		}
 
@@ -227,6 +247,7 @@ func (h *Handlers) handleWebhook(c hs.StripeContext) error {
 			return echo.ErrBadRequest
 		}
 		if invoice.Customer == nil || invoice.Customer.ID == "" {
+			succeeded = true
 			return c.NoContent(http.StatusOK)
 		}
 
@@ -267,5 +288,6 @@ func (h *Handlers) handleWebhook(c hs.StripeContext) error {
 		c.Log.WithField("event", event.Type).Debug("Unhandled event type")
 	}
 
+	succeeded = true
 	return c.NoContent(http.StatusOK)
 }

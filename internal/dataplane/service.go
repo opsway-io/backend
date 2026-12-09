@@ -227,6 +227,7 @@ func (s *serviceImpl) Configure(ctx context.Context, teamID uint, product entiti
 	}
 
 	var plainToken string
+	managedPlaceholderHash := fmt.Sprintf("managed:%d:%s", teamID, product)
 	if !exists {
 		rec = entities.TeamDataPlane{
 			TeamID:      teamID,
@@ -245,19 +246,17 @@ func (s *serviceImpl) Configure(ctx context.Context, teamID uint, product entiti
 			rec.TokenPrefix = prefix
 			rec.TokenHash = hash
 		} else {
-			// Keep unique index happy with deterministic unused token hash when row exists in managed mode.
-			_, prefix, hash, genErr := generateRelayToken()
-			if genErr != nil {
-				return nil, genErr
-			}
-			rec.TokenPrefix = prefix
-			rec.TokenHash = hash
+			// Use a deterministic non-token placeholder to satisfy the unique index without
+			// blocking token generation when the team later switches to byoc_tunnel.
+			rec.TokenPrefix = ""
+			rec.TokenHash = managedPlaceholderHash
 			rec.Status = "managed"
 		}
 		if err := s.db.WithContext(ctx).Create(&rec).Error; err != nil {
 			return nil, err
 		}
 	} else {
+		prevMode := entities.NormalizeDataPlaneMode(string(rec.Mode))
 		rec.Mode = mode
 		if strings.TrimSpace(input.DisplayName) != "" || mode == entities.DataPlaneModeBYOCTunnel {
 			rec.DisplayName = strings.TrimSpace(input.DisplayName)
@@ -265,7 +264,8 @@ func (s *serviceImpl) Configure(ctx context.Context, teamID uint, product entiti
 		if strings.TrimSpace(input.Region) != "" || mode == entities.DataPlaneModeBYOCTunnel {
 			rec.Region = strings.TrimSpace(input.Region)
 		}
-		if mode == entities.DataPlaneModeBYOCTunnel && rec.TokenHash == "" {
+		if mode == entities.DataPlaneModeBYOCTunnel &&
+			(prevMode != entities.DataPlaneModeBYOCTunnel || rec.TokenHash == "" || strings.HasPrefix(rec.TokenHash, "managed:")) {
 			tok, prefix, hash, genErr := generateRelayToken()
 			if genErr != nil {
 				return nil, genErr
@@ -273,9 +273,12 @@ func (s *serviceImpl) Configure(ctx context.Context, teamID uint, product entiti
 			plainToken = tok
 			rec.TokenPrefix = prefix
 			rec.TokenHash = hash
+			rec.Status = "disconnected"
 		}
 		if mode == entities.DataPlaneModeManagedSaaS {
 			s.broker.Disconnect(teamID, product)
+			rec.TokenPrefix = ""
+			rec.TokenHash = managedPlaceholderHash
 			rec.Status = "managed"
 		}
 		if err := s.db.WithContext(ctx).Save(&rec).Error; err != nil {

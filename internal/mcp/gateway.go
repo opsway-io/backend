@@ -77,11 +77,15 @@ type DataPlaneRouter interface {
 	ProxyHTTP(ctx context.Context, teamID uint, product entities.ProductSlug, method, path, rawQuery string, headers http.Header, body []byte) (*dataplane.ProxiedResponse, error)
 }
 
+// TokenMinter mints a short-lived team-scoped RS256 product-session JWT for outbound BYOC requests.
+type TokenMinter func(ctx context.Context, teamID uint) (string, error)
+
 type Gateway interface {
 	HandleJSONRPC(ctx context.Context, teamID uint, req JSONRPCRequest) *JSONRPCResponse
 	CallTool(ctx context.Context, teamID uint, toolName string, args map[string]interface{}) (*ToolCallResult, error)
 	ListTools(ctx context.Context, teamID uint) []Tool
 	SetDataPlaneRouter(router DataPlaneRouter)
+	SetTokenMinter(minter TokenMinter)
 }
 
 type gatewayImpl struct {
@@ -91,6 +95,7 @@ type gatewayImpl struct {
 	checkService    check.Service
 	incidentSvc     incident.Service
 	dataPlaneRouter DataPlaneRouter
+	tokenMinter     TokenMinter
 	logger          *logrus.Entry
 	httpClient      *http.Client
 }
@@ -99,13 +104,16 @@ func (g *gatewayImpl) SetDataPlaneRouter(router DataPlaneRouter) {
 	g.dataPlaneRouter = router
 }
 
+func (g *gatewayImpl) SetTokenMinter(minter TokenMinter) {
+	g.tokenMinter = minter
+}
+
 func (g *gatewayImpl) tryBYOCMCP(
 	ctx context.Context,
 	teamID uint,
 	product entities.ProductSlug,
 	upstreamTool string,
 	args map[string]interface{},
-	bearerKey string,
 ) (*ToolCallResult, bool, error) {
 	if g.dataPlaneRouter == nil {
 		return nil, false, nil
@@ -134,8 +142,20 @@ func (g *gatewayImpl) tryBYOCMCP(
 		"Accept":             {"application/json, text/event-stream"},
 		"X-Opsway-Tenant-ID": {fmt.Sprintf("team_%d", teamID)},
 	}
-	if strings.TrimSpace(bearerKey) != "" {
-		hdrs.Set("Authorization", "Bearer "+strings.TrimSpace(bearerKey))
+	// Never forward Opsway internal shared secrets (LogSearchAgentKey / MonitoringAPIKey)
+	// over customer BYOC tunnels; authenticate with a short-lived team-scoped RS256 JWT.
+	if g.tokenMinter != nil {
+		jwtToken, mintErr := g.tokenMinter(ctx, teamID)
+		if mintErr != nil {
+			return textResult(map[string]interface{}{
+				"error":   "byoc_auth_error",
+				"product": product,
+				"message": fmt.Sprintf("Failed to mint team-scoped session token for BYOC data plane: %v", mintErr),
+			}, true), true, nil
+		}
+		if trimmed := strings.TrimSpace(jwtToken); trimmed != "" {
+			hdrs.Set("Authorization", "Bearer "+trimmed)
+		}
 	}
 
 	resp, err := g.dataPlaneRouter.ProxyHTTP(ctx, teamID, product, http.MethodPost, "/mcp", "", hdrs, bodyBytes)
@@ -611,15 +631,16 @@ func (g *gatewayImpl) CallTool(ctx context.Context, teamID uint, toolName string
 }
 
 func (g *gatewayImpl) callMonitoringMCP(ctx context.Context, teamID uint, toolName string, args map[string]interface{}) (*ToolCallResult, bool) {
-	apiKey := strings.TrimSpace(g.cfg.MonitoringAPIKey)
-	if apiKey == "" {
-		apiKey = strings.TrimSpace(g.cfg.LogSearchAgentKey)
-	}
-	if res, handled, err := g.tryBYOCMCP(ctx, teamID, entities.ProductMonitoring, toolName, args, apiKey); handled {
+	if res, handled, err := g.tryBYOCMCP(ctx, teamID, entities.ProductMonitoring, toolName, args); handled {
 		if err != nil {
 			return textResult(map[string]interface{}{"error": err.Error()}, true), true
 		}
 		return res, true
+	}
+
+	apiKey := strings.TrimSpace(g.cfg.MonitoringAPIKey)
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(g.cfg.LogSearchAgentKey)
 	}
 
 	baseURL := strings.TrimRight(strings.TrimSpace(g.cfg.MonitoringURL), "/")
@@ -692,10 +713,11 @@ func (g *gatewayImpl) callMonitoringMCP(ctx context.Context, teamID uint, toolNa
 }
 
 func (g *gatewayImpl) callLogSearchMCP(ctx context.Context, teamID uint, upstreamTool string, args map[string]interface{}) (*ToolCallResult, error) {
-	apiKey := strings.TrimSpace(g.cfg.LogSearchAgentKey)
-	if res, handled, err := g.tryBYOCMCP(ctx, teamID, entities.ProductLogSearch, upstreamTool, args, apiKey); handled {
+	if res, handled, err := g.tryBYOCMCP(ctx, teamID, entities.ProductLogSearch, upstreamTool, args); handled {
 		return res, err
 	}
+
+	apiKey := strings.TrimSpace(g.cfg.LogSearchAgentKey)
 
 	if g.cfg.LogSearchURL == "" {
 		return textResult(map[string]interface{}{
@@ -830,7 +852,7 @@ func (g *gatewayImpl) callPantomathMCP(ctx context.Context, teamID uint, toolNam
 	tenantID := fmt.Sprintf("team_%d", teamID)
 	forwardArgs["tenant"] = tenantID
 
-	if res, handled, err := g.tryBYOCMCP(ctx, teamID, entities.ProductPantomath, toolName, forwardArgs, g.cfg.LogSearchAgentKey); handled {
+	if res, handled, err := g.tryBYOCMCP(ctx, teamID, entities.ProductPantomath, toolName, forwardArgs); handled {
 		return res, err
 	}
 

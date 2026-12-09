@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/opsway-io/backend/internal/billing"
 	"github.com/opsway-io/backend/internal/entities"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -147,5 +148,121 @@ func TestGetTeamPlanLimits_IncludesMonitoringLimitsAndMaxRetentionAlias(t *testi
 	// Verify Log Search and Agent Context stay on FREE limits (product isolation)
 	if addonLimits["logRetentionDays"] != 7 || addonLimits["maxRepos"] != 3 {
 		t.Fatalf("expected non-upgraded products to remain on FREE limits, got %+v", addonLimits)
+	}
+}
+
+type stubUsageService struct {
+	Service
+	usedGB float64
+}
+
+func (s *stubUsageService) GetTeamUsage(_ context.Context, teamID uint, _, _ time.Time) (*TeamUsageResponse, error) {
+	cycleStart := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	return &TeamUsageResponse{
+		TeamID: teamID,
+		Plan:   string(entities.PaymentPlanPro),
+		BillingCycle: BillingCycleInfo{
+			Start: cycleStart,
+			End:   cycleStart.AddDate(0, 1, 0),
+		},
+		Products: ProductsUsage{
+			LogSearch: LogSearchUsage{
+				Tier:    entities.EntitlementTierPro,
+				Enabled: true,
+				Quotas: []QuotaItem{
+					{
+						Key:     "ingestion_gb",
+						Label:   "Log Ingestion",
+						Used:    s.usedGB,
+						Limit:   50,
+						Unit:    "GB",
+						Percent: (s.usedGB / 50.0) * 100.0,
+					},
+				},
+			},
+		},
+	}, nil
+}
+
+type recordingBillingService struct {
+	billing.Service
+	reportedAmounts []int64
+	reportedKeys    []string
+}
+
+func (r *recordingBillingService) ReportOverageInvoiceItem(_ context.Context, _ *entities.Team, idempotencyKey, _ string, amountCents int64) error {
+	r.reportedKeys = append(r.reportedKeys, idempotencyKey)
+	r.reportedAmounts = append(r.reportedAmounts, amountCents)
+	return nil
+}
+
+func TestEvaluateTeam_PersistsReportedOverageCentsIdempotently(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if err := db.AutoMigrate(&entities.Team{}, &entities.QuotaNotificationState{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	team := entities.Team{
+		Name:         "overage-team",
+		PaymentPlan:  entities.PaymentPlanPro,
+		AllowOverage: true,
+	}
+	if err := db.Create(&team).Error; err != nil {
+		t.Fatalf("create team: %v", err)
+	}
+
+	usageSvc := &stubUsageService{usedGB: 45} // 90% -> WARNING (creates initial row with reported_overage_cents=0)
+	billingSvc := &recordingBillingService{}
+	guard := NewGuard(db, usageSvc, billingSvc, nil, "https://my.opsway.eu", nil)
+	ctx := context.Background()
+
+	// 1. Initial evaluation at WARNING creates the row in quota_notification_states
+	if _, err := guard.EvaluateTeam(ctx, team.ID); err != nil {
+		t.Fatalf("EvaluateTeam warning failed: %v", err)
+	}
+	if len(billingSvc.reportedAmounts) != 0 {
+		t.Fatalf("expected 0 overage reports at WARNING, got %v", billingSvc.reportedAmounts)
+	}
+
+	// 2. Exceed quota to 80 GB (30 GB overage = 1500 cents) -> updates existing row via OnConflict
+	usageSvc.usedGB = 80
+	if _, err := guard.EvaluateTeam(ctx, team.ID); err != nil {
+		t.Fatalf("EvaluateTeam overage 1 failed: %v", err)
+	}
+	if len(billingSvc.reportedAmounts) != 1 || billingSvc.reportedAmounts[0] != 1500 {
+		t.Fatalf("expected single 1500-cent overage report, got %v", billingSvc.reportedAmounts)
+	}
+	var state entities.QuotaNotificationState
+	if err := db.Where("team_id = ? AND quota_key = ?", team.ID, "ingestion_gb").First(&state).Error; err != nil {
+		t.Fatalf("query quota state: %v", err)
+	}
+	if state.ReportedOverageCents != 1500 {
+		t.Fatalf("expected reported_overage_cents=1500 persisted on conflict update, got %d", state.ReportedOverageCents)
+	}
+
+	// 3. Re-evaluate at the same 80 GB -> MUST NOT double-bill
+	if _, err := guard.EvaluateTeam(ctx, team.ID); err != nil {
+		t.Fatalf("EvaluateTeam overage repeat failed: %v", err)
+	}
+	if len(billingSvc.reportedAmounts) != 1 {
+		t.Fatalf("expected idempotent re-evaluation with no extra billing, got %v", billingSvc.reportedAmounts)
+	}
+
+	// 4. Usage increases to 90 GB (2000 cents total) -> MUST report ONLY the 500-cent delta
+	usageSvc.usedGB = 90
+	if _, err := guard.EvaluateTeam(ctx, team.ID); err != nil {
+		t.Fatalf("EvaluateTeam overage delta failed: %v", err)
+	}
+	if len(billingSvc.reportedAmounts) != 2 || billingSvc.reportedAmounts[1] != 500 {
+		t.Fatalf("expected delta report of 500 cents, got %v", billingSvc.reportedAmounts)
+	}
+	if err := db.Where("team_id = ? AND quota_key = ?", team.ID, "ingestion_gb").First(&state).Error; err != nil {
+		t.Fatalf("query quota state: %v", err)
+	}
+	if state.ReportedOverageCents != 2000 {
+		t.Fatalf("expected reported_overage_cents=2000 persisted, got %d", state.ReportedOverageCents)
 	}
 }

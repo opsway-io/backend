@@ -3,6 +3,7 @@ package suite
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -27,11 +28,13 @@ type InternalUsageIngestRequest struct {
 }
 
 func (h *Handlers) requireInternalControlAuth(c echo.Context) bool {
-	if strings.TrimSpace(h.InternalAgentKey) == "" {
+	expectedKey := strings.TrimSpace(h.InternalAgentKey)
+	if expectedKey == "" {
 		return false
 	}
 	authHeader := strings.TrimSpace(c.Request().Header.Get("Authorization"))
-	return authHeader == "Bearer "+h.InternalAgentKey
+	expected := "Bearer " + expectedKey
+	return subtle.ConstantTimeCompare([]byte(authHeader), []byte(expected)) == 1
 }
 
 func parseTenantOrTeamID(teamID uint, tenant string) uint {

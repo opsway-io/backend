@@ -112,3 +112,52 @@ func TestRegister_TeamRootRoutesNotOverwrittenByNotFoundHandler(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"name":"acme"`)
 }
+
+func TestAuditLogs_RequiresOwnerOrAdminRole(t *testing.T) {
+	e := echo.New()
+	e.Validator = helpers.NewValidator()
+	logger := logrus.NewEntry(logrus.New())
+
+	memberRole := entities.TeamRoleMember
+	teamSvc := new(teamMocks.Service)
+	teamSvc.On("GetUserRole", mock.Anything, uint(1), uint(3)).Return(&memberRole, nil)
+
+	controllers.Register(
+		e,
+		logger,
+		nil,
+		nil,
+		nil,
+		&stubAuthService{},
+		nil,
+		teamSvc,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		"https://status.opsway.eu",
+		nil,
+		mcp.GatewayConfig{},
+	)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/teams/1/audit-logs", nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+}

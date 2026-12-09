@@ -183,20 +183,24 @@ func TestCallMonitoringMCP_FallsBackToLocalOnFailure(t *testing.T) {
 }
 
 type stubDataPlaneRouter struct {
-	enabled  bool
-	resp     *dataplane.ProxiedResponse
-	proxyErr error
-	called   bool
-	lastPath string
+	enabled     bool
+	resp        *dataplane.ProxiedResponse
+	proxyErr    error
+	called      bool
+	lastPath    string
+	lastHeaders http.Header
+	lastProduct entities.ProductSlug
 }
 
 func (s *stubDataPlaneRouter) IsBYOCEnabled(_ context.Context, _ uint, _ entities.ProductSlug) (bool, error) {
 	return s.enabled, nil
 }
 
-func (s *stubDataPlaneRouter) ProxyHTTP(_ context.Context, _ uint, _ entities.ProductSlug, _ string, path string, _ string, _ http.Header, _ []byte) (*dataplane.ProxiedResponse, error) {
+func (s *stubDataPlaneRouter) ProxyHTTP(_ context.Context, _ uint, product entities.ProductSlug, _ string, path string, _ string, headers http.Header, _ []byte) (*dataplane.ProxiedResponse, error) {
 	s.called = true
 	s.lastPath = path
+	s.lastProduct = product
+	s.lastHeaders = headers.Clone()
 	return s.resp, s.proxyErr
 }
 
@@ -229,6 +233,9 @@ func TestCallLogSearchMCP_RoutesThroughBYOCTunnel(t *testing.T) {
 	if !router.called || router.lastPath != "/mcp" {
 		t.Fatalf("expected BYOC router to be called with /mcp, got called=%v path=%q", router.called, router.lastPath)
 	}
+	if gotAuth := router.lastHeaders.Get("Authorization"); strings.Contains(gotAuth, "agent-key") {
+		t.Fatalf("BYOC tunnel must NEVER receive internal shared secret, got Authorization=%q", gotAuth)
+	}
 	if res == nil || len(res.Content) == 0 || res.Content[0].Text != "byoc-log-search-result" {
 		t.Fatalf("unexpected BYOC MCP result: %+v", res)
 	}
@@ -242,5 +249,88 @@ func TestCallLogSearchMCP_RoutesThroughBYOCTunnel(t *testing.T) {
 	}
 	if resOffline == nil || !resOffline.IsError || !strings.Contains(resOffline.Content[0].Text, "byoc_tunnel_offline") {
 		t.Fatalf("expected explicit byoc_tunnel_offline error result, got %+v", resOffline)
+	}
+}
+
+func TestTryBYOCMCP_UsesMintedTeamJWTAndNeverLeaksInternalSecrets(t *testing.T) {
+	gw := NewGateway(GatewayConfig{
+		MonitoringURL:     "http://saas-mon.invalid",
+		MonitoringAPIKey:  "super-secret-monitoring-key",
+		LogSearchURL:      "http://saas-logs.invalid",
+		LogSearchAgentKey: "super-secret-agent-key",
+		PantomathURL:      "http://saas-panto.invalid",
+		PantomathEnabled:  true,
+	}, nil, nil, nil, nil, nil)
+
+	rpcResp, _ := json.Marshal(map[string]interface{}{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"result": map[string]interface{}{
+			"content": []map[string]string{{"type": "text", "text": "byoc-ok"}},
+		},
+	})
+	router := &stubDataPlaneRouter{
+		enabled: true,
+		resp: &dataplane.ProxiedResponse{
+			Status: http.StatusOK,
+			Body:   rpcResp,
+		},
+	}
+	gw.SetDataPlaneRouter(router)
+
+	var mintedForTeam uint
+	gw.SetTokenMinter(func(_ context.Context, teamID uint) (string, error) {
+		mintedForTeam = teamID
+		return "rs256.team.jwt.token", nil
+	})
+
+	for _, tc := range []struct {
+		tool    string
+		product entities.ProductSlug
+	}{
+		{"monitoring.list_active_incidents", entities.ProductMonitoring},
+		{"logs.list_services", entities.ProductLogSearch},
+		{"pantomath.list_products", entities.ProductPantomath},
+	} {
+		router.called = false
+		router.lastHeaders = nil
+		mintedForTeam = 0
+
+		res, err := gw.CallTool(context.Background(), 77, tc.tool, map[string]interface{}{})
+		if err != nil {
+			t.Fatalf("%s: unexpected err: %v", tc.tool, err)
+		}
+		if !router.called || router.lastProduct != tc.product {
+			t.Fatalf("%s: expected BYOC route for %s, got called=%v product=%s", tc.tool, tc.product, router.called, router.lastProduct)
+		}
+		if mintedForTeam != 77 {
+			t.Fatalf("%s: expected minter called for team 77, got %d", tc.tool, mintedForTeam)
+		}
+		gotAuth := router.lastHeaders.Get("Authorization")
+		if gotAuth != "Bearer rs256.team.jwt.token" {
+			t.Fatalf("%s: expected minted JWT Bearer header, got %q", tc.tool, gotAuth)
+		}
+		if strings.Contains(gotAuth, "super-secret") {
+			t.Fatalf("%s: internal secret leaked over BYOC tunnel: %q", tc.tool, gotAuth)
+		}
+		if res == nil || res.IsError || len(res.Content) == 0 || res.Content[0].Text != "byoc-ok" {
+			t.Fatalf("%s: unexpected result: %+v", tc.tool, res)
+		}
+	}
+
+	// Token minting failure must fail closed rather than sending unauthenticated or SaaS traffic.
+	gw.SetTokenMinter(func(_ context.Context, _ uint) (string, error) {
+		return "", context.DeadlineExceeded
+	})
+	router.called = false
+	resErr, err := gw.CallTool(context.Background(), 77, "logs.list_services", map[string]interface{}{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if router.called {
+		t.Fatalf("expected BYOC proxy NOT to be called when JWT minting fails")
+	}
+	if resErr == nil || !resErr.IsError || !strings.Contains(resErr.Content[0].Text, "byoc_auth_error") {
+		t.Fatalf("expected byoc_auth_error, got %+v", resErr)
 	}
 }

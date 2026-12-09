@@ -79,6 +79,12 @@ func TestRecordWebhookEventIdempotency(t *testing.T) {
 	dup, err = svc.RecordWebhookEvent(context.Background(), "evt_123", "invoice.paid")
 	require.NoError(t, err)
 	assert.True(t, dup)
+
+	// Deleting a failed event allows Stripe retries to re-process it
+	require.NoError(t, svc.DeleteWebhookEvent(context.Background(), "evt_123"))
+	dup, err = svc.RecordWebhookEvent(context.Background(), "evt_123", "invoice.paid")
+	require.NoError(t, err)
+	assert.False(t, dup)
 }
 
 func TestSyncSubscriptionPerProductAndEnterprisePlatform(t *testing.T) {

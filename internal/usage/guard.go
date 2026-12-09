@@ -408,7 +408,7 @@ func (g *Guard) EvaluateTeam(ctx context.Context, teamID uint) ([]ProductEnforce
 				{Name: "billing_cycle_start"},
 			},
 			DoUpdates: clause.AssignmentColumns([]string{
-				"state", "used_value", "limit_value", "estimated_overage_cents",
+				"state", "used_value", "limit_value", "estimated_overage_cents", "reported_overage_cents",
 				"top_consumer_hint", "grace_started_at", "grace_expires_at",
 				"notified_warning_at", "notified_grace_at", "notified_overage_at",
 				"notified_throttled_at", "notified_recovered_at", "updated_at",

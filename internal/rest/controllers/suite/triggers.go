@@ -260,14 +260,7 @@ func (h *Handlers) PostTeamAgentEventWithApiKeyOrSession(sessionHandler echo.Han
 }
 
 func (h *Handlers) checkInternalAuth(c echo.Context) bool {
-	auth := strings.TrimSpace(c.Request().Header.Get("Authorization"))
-	if strings.HasPrefix(auth, "Bearer ") {
-		token := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
-		if token != "" && token == h.InternalAgentKey {
-			return true
-		}
-	}
-	return false
+	return h.requireInternalControlAuth(c)
 }
 
 func (h *Handlers) GetInternalAgentTriggers(c echo.Context) error {

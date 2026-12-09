@@ -297,3 +297,65 @@ func TestFetchPantomathUsageAndPurge_SendInternalAuthHeader(t *testing.T) {
 		t.Fatalf("expected purge X-Opsway-Tenant-ID team_7, got %q", gotPurgeTenant)
 	}
 }
+
+func TestFetchUsage_NoCrossTenantFallbackWhenZero(t *testing.T) {
+	var pantoTenants []string
+	pantoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tenant := r.Header.Get("X-Opsway-Tenant-ID")
+		pantoTenants = append(pantoTenants, tenant)
+		w.Header().Set("Content-Type", "application/json")
+		if tenant == "" {
+			// Simulate another tenant's data that must NEVER leak into team_42
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"indexed_products": 5,
+				"vector_chunks":    99999,
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"tenant":           tenant,
+			"indexed_products": 0,
+			"vector_chunks":    0,
+		})
+	}))
+	defer pantoSrv.Close()
+
+	var logTenants []string
+	logSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tenant := r.Header.Get("X-Opsway-Tenant-ID")
+		logTenants = append(logTenants, tenant)
+		w.Header().Set("Content-Type", "application/json")
+		if tenant == "" {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"events_ingested": 50000,
+				"bytes_ingested":  10485760,
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"tenant_id":       tenant,
+			"events_ingested": 0,
+			"bytes_ingested":  0,
+		})
+	}))
+	defer logSrv.Close()
+
+	svc := NewService(nil, nil, nil, logSrv.URL, "test-key", pantoSrv.URL, nil).(*serviceImpl)
+	now := time.Now().UTC()
+
+	pantoRes := svc.fetchPantomathUsage(context.Background(), 42)
+	if pantoRes == nil || pantoRes.IndexedProducts != 0 || pantoRes.VectorChunks != 0 {
+		t.Fatalf("expected 0 pantomath usage for team_42, got %+v", pantoRes)
+	}
+	if len(pantoTenants) != 1 || pantoTenants[0] != "team_42" {
+		t.Fatalf("expected single tenant-scoped pantomath request, got %v", pantoTenants)
+	}
+
+	logRes := svc.fetchLogSearchUsage(context.Background(), 42, now.Add(-time.Hour), now)
+	if logRes == nil || logRes.EventsIngested != 0 || logRes.BytesIngested != 0 {
+		t.Fatalf("expected 0 log-search usage for team_42, got %+v", logRes)
+	}
+	if len(logTenants) != 1 || logTenants[0] != "team_42" {
+		t.Fatalf("expected single tenant-scoped log-search request, got %v", logTenants)
+	}
+}

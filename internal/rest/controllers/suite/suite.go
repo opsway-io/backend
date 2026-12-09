@@ -2,6 +2,8 @@ package suite
 
 import (
 	"bytes"
+	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,6 +53,19 @@ func allowMCPRate(teamID uint, limitPerMin int) bool {
 	return true
 }
 
+func hasMCPScope(scopes []string) bool {
+	if len(scopes) == 0 {
+		return true
+	}
+	for _, raw := range scopes {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "all", "admin", "mcp":
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Handlers) PostMCPGateway(c echo.Context) error {
 	var rpcReq mcp.JSONRPCRequest
 	if err := json.NewDecoder(c.Request().Body).Decode(&rpcReq); err != nil {
@@ -83,7 +98,8 @@ func (h *Handlers) PostMCPGateway(c echo.Context) error {
 		})
 	}
 
-	if h.InternalAgentKey != "" && rawKey == h.InternalAgentKey {
+	expectedInternal := strings.TrimSpace(h.InternalAgentKey)
+	if expectedInternal != "" && subtle.ConstantTimeCompare([]byte(rawKey), []byte(expectedInternal)) == 1 {
 		teamID = 1
 		if tHeader := c.Request().Header.Get("X-Opsway-Team-ID"); tHeader != "" {
 			if parsed, err := strconv.ParseUint(tHeader, 10, 64); err == nil && parsed > 0 {
@@ -97,6 +113,13 @@ func (h *Handlers) PostMCPGateway(c echo.Context) error {
 				JSONRPC: "2.0",
 				ID:      rpcReq.ID,
 				Error:   &mcp.JSONRPCError{Code: -32001, Message: "Invalid API key"},
+			})
+		}
+		if !hasMCPScope(apiKey.Scopes) {
+			return c.JSON(http.StatusForbidden, mcp.JSONRPCResponse{
+				JSONRPC: "2.0",
+				ID:      rpcReq.ID,
+				Error:   &mcp.JSONRPCError{Code: -32003, Message: "API key requires 'mcp', 'admin', or 'all' scope"},
 			})
 		}
 		teamID = apiKey.TeamID
@@ -139,13 +162,7 @@ func (h *Handlers) PostMCPGateway(c echo.Context) error {
 	return c.JSON(http.StatusOK, resp)
 }
 
-func (h *Handlers) GetMCPTools(c echo.Context) error {
-	teamID := uint(1)
-	if q := c.QueryParam("teamId"); q != "" {
-		if parsed, err := strconv.ParseUint(q, 10, 64); err == nil && parsed > 0 {
-			teamID = uint(parsed)
-		}
-	}
+func (h *Handlers) respondMCPTools(c echo.Context, teamID uint) error {
 	tools := h.MCPGateway.ListTools(c.Request().Context(), teamID)
 	return c.JSON(http.StatusOK, map[string]interface{}{
 		"protocolVersion": mcp.ProtocolVersion,
@@ -153,6 +170,74 @@ func (h *Handlers) GetMCPTools(c echo.Context) error {
 		"logSearchMcpUrl": "https://logs.opsway.eu/mcp",
 		"tools":           tools,
 	})
+}
+
+func (h *Handlers) GetMCPToolsAuthenticated(c hs.AuthenticatedContext) error {
+	ctx := c.Request().Context()
+	var teamID uint
+	if q := strings.TrimSpace(c.QueryParam("teamId")); q != "" {
+		parsed, err := strconv.ParseUint(q, 10, 64)
+		if err != nil || parsed == 0 {
+			return echo.ErrBadRequest
+		}
+		teamID = uint(parsed)
+		if h.TeamService == nil {
+			return echo.ErrForbidden
+		}
+		role, err := h.TeamService.GetUserRole(ctx, teamID, c.UserID)
+		if err != nil || role == nil {
+			return echo.ErrForbidden
+		}
+	} else if h.UserService != nil {
+		u, err := h.UserService.GetUserAndTeamsByUserID(ctx, c.UserID)
+		if err != nil || u == nil || len(u.Teams) == 0 {
+			return echo.ErrForbidden
+		}
+		teamID = u.Teams[0].ID
+	} else {
+		return echo.ErrBadRequest
+	}
+	return h.respondMCPTools(c, teamID)
+}
+
+func (h *Handlers) GetMCPToolsWithApiKeyOrSession(sessionHandler echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		authHeader := strings.TrimSpace(c.Request().Header.Get("Authorization"))
+		if strings.HasPrefix(authHeader, "Bearer ") {
+			rawKey := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+			expectedInternal := strings.TrimSpace(h.InternalAgentKey)
+			if expectedInternal != "" && subtle.ConstantTimeCompare([]byte(rawKey), []byte(expectedInternal)) == 1 {
+				teamID := uint(1)
+				if tHeader := strings.TrimSpace(c.Request().Header.Get("X-Opsway-Team-ID")); tHeader != "" {
+					if parsed, err := strconv.ParseUint(tHeader, 10, 64); err == nil && parsed > 0 {
+						teamID = uint(parsed)
+					}
+				} else if q := strings.TrimSpace(c.QueryParam("teamId")); q != "" {
+					if parsed, err := strconv.ParseUint(q, 10, 64); err == nil && parsed > 0 {
+						teamID = uint(parsed)
+					}
+				}
+				return h.respondMCPTools(c, teamID)
+			}
+			if strings.HasPrefix(rawKey, "opsway_") {
+				if h.ApiKeyService == nil {
+					return echo.ErrUnauthorized
+				}
+				apiKey, err := h.ApiKeyService.GetByPlaintext(c.Request().Context(), rawKey)
+				if err != nil || apiKey == nil || apiKey.TeamID == 0 {
+					return echo.ErrUnauthorized
+				}
+				if !hasMCPScope(apiKey.Scopes) {
+					return echo.NewHTTPError(http.StatusForbidden, "API key requires 'mcp', 'admin', or 'all' scope")
+				}
+				return h.respondMCPTools(c, apiKey.TeamID)
+			}
+		}
+		if sessionHandler == nil {
+			return echo.ErrUnauthorized
+		}
+		return sessionHandler(c)
+	}
 }
 
 type TeamParamRequest struct {
@@ -780,9 +865,7 @@ func (h *Handlers) PutOverageSettings(c hs.AuthenticatedContext) error {
 }
 
 func (h *Handlers) GetInternalQuotaState(c echo.Context) error {
-	authHeader := c.Request().Header.Get("Authorization")
-	expected := "Bearer " + h.InternalAgentKey
-	if h.InternalAgentKey != "" && authHeader != expected {
+	if !h.requireInternalControlAuth(c) {
 		return echo.ErrUnauthorized
 	}
 
@@ -943,9 +1026,7 @@ type ValidateAPIKeyInternalRequest struct {
 }
 
 func (h *Handlers) PostInternalValidateAPIKey(c echo.Context) error {
-	authHeader := c.Request().Header.Get("Authorization")
-	expected := "Bearer " + h.InternalAgentKey
-	if h.InternalAgentKey != "" && authHeader != expected {
+	if !h.requireInternalControlAuth(c) {
 		return echo.ErrUnauthorized
 	}
 
@@ -1165,6 +1246,71 @@ func (h *Handlers) resolvePantomathMaxChunks(ctx echo.Context, teamID uint) int 
 	return maxChunks
 }
 
+func (h *Handlers) doPantomathRequest(
+	ctx context.Context,
+	teamID uint,
+	method string,
+	path string,
+	rawQuery string,
+	payloadBytes []byte,
+) (int, []byte, error) {
+	tenant := fmt.Sprintf("team_%d", teamID)
+
+	if h.DataPlaneRouter != nil {
+		if enabled, err := h.DataPlaneRouter.IsBYOCEnabled(ctx, teamID, entities.ProductPantomath); err == nil && enabled {
+			hdrs := http.Header{
+				"Content-Type":       {"application/json"},
+				"X-Opsway-Tenant-ID": {tenant},
+			}
+			// Never send Opsway internal shared secrets over customer BYOC tunnels;
+			// authenticate with a short-lived team-scoped RS256 product-session JWT.
+			if h.BYOCTokenMinter != nil {
+				jwtTok, mintErr := h.BYOCTokenMinter(ctx, teamID)
+				if mintErr != nil {
+					return 0, nil, fmt.Errorf("failed to mint BYOC session token: %w", mintErr)
+				}
+				if trimmed := strings.TrimSpace(jwtTok); trimmed != "" {
+					hdrs.Set("Authorization", "Bearer "+trimmed)
+				}
+			}
+			resp, proxyErr := h.DataPlaneRouter.ProxyHTTP(ctx, teamID, entities.ProductPantomath, method, path, rawQuery, hdrs, payloadBytes)
+			if proxyErr != nil {
+				return 0, nil, fmt.Errorf("BYOC Agent Context data plane unreachable: %w", proxyErr)
+			}
+			return resp.Status, resp.Body, nil
+		}
+	}
+
+	pantoURL := strings.TrimRight(h.PantomathURL, "/")
+	if pantoURL == "" {
+		pantoURL = "http://pantomath.pantomath.svc.cluster.local:8000"
+	}
+	targetURL := fmt.Sprintf("%s%s", pantoURL, path)
+	if rawQuery != "" {
+		targetURL = fmt.Sprintf("%s?%s", targetURL, rawQuery)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, method, targetURL, bytes.NewReader(payloadBytes))
+	if err != nil {
+		return 0, nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("X-Opsway-Tenant-ID", tenant)
+	if key := strings.TrimSpace(h.InternalAgentKey); key != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+key)
+	}
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+
+	respBytes, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, respBytes, nil
+}
+
 func (h *Handlers) createOrIndexPantomathProduct(c hs.AuthenticatedContext, teamID uint, rawProduct string, repos []string, opts PantomathIndexingOptions) error {
 	product := normalizePantomathProductSlug(rawProduct)
 	if product == "" {
@@ -1182,11 +1328,6 @@ func (h *Handlers) createOrIndexPantomathProduct(c hs.AuthenticatedContext, team
 				"upgradeUrl": "/billing",
 			})
 		}
-	}
-
-	pantoURL := strings.TrimRight(h.PantomathURL, "/")
-	if pantoURL == "" {
-		pantoURL = "http://pantomath.pantomath.svc.cluster.local:8000"
 	}
 
 	tenant := fmt.Sprintf("team_%d", teamID)
@@ -1207,39 +1348,28 @@ func (h *Handlers) createOrIndexPantomathProduct(c hs.AuthenticatedContext, team
 	}
 	payloadBytes, _ := json.Marshal(payloadMap)
 
-	req, err := http.NewRequestWithContext(
+	statusCode, respBytes, err := h.doPantomathRequest(
 		c.Request().Context(),
+		teamID,
 		http.MethodPost,
-		fmt.Sprintf("%s/v1/products?tenant=%s", pantoURL, tenant),
-		bytes.NewReader(payloadBytes),
+		"/v1/products",
+		fmt.Sprintf("tenant=%s", tenant),
+		payloadBytes,
 	)
-	if err != nil {
-		return echo.ErrInternalServerError
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Opsway-Tenant-ID", tenant)
-	if key := strings.TrimSpace(h.InternalAgentKey); key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
-	}
-
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
 	if err != nil {
 		c.Log.WithError(err).WithField("product", product).Error("failed to call pantomath create product")
 		return c.JSON(http.StatusBadGateway, map[string]interface{}{
 			"error": "Agent Context service is currently unreachable.",
 		})
 	}
-	defer resp.Body.Close()
 
-	respBytes, _ := io.ReadAll(resp.Body)
 	var parsed map[string]interface{}
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
 		parsed = map[string]interface{}{"raw": string(respBytes)}
 	}
 
-	if resp.StatusCode >= 400 {
-		return c.JSON(resp.StatusCode, parsed)
+	if statusCode >= 400 {
+		return c.JSON(statusCode, parsed)
 	}
 
 	if h.UsageGuard != nil {
@@ -1322,10 +1452,6 @@ func (h *Handlers) PostSyncPantomathProduct(c hs.AuthenticatedContext) error {
 	if product == "" {
 		return echo.ErrBadRequest
 	}
-	pantoURL := strings.TrimRight(h.PantomathURL, "/")
-	if pantoURL == "" {
-		pantoURL = "http://pantomath.pantomath.svc.cluster.local:8000"
-	}
 	tenant := fmt.Sprintf("team_%d", req.TeamID)
 	payloadMap := map[string]interface{}{
 		"maxChunks": h.resolvePantomathMaxChunks(c, req.TeamID),
@@ -1341,33 +1467,22 @@ func (h *Handlers) PostSyncPantomathProduct(c hs.AuthenticatedContext) error {
 	}
 	payloadBytes, _ := json.Marshal(payloadMap)
 
-	httpReq, err := http.NewRequestWithContext(
+	statusCode, respBytes, err := h.doPantomathRequest(
 		c.Request().Context(),
+		req.TeamID,
 		http.MethodPost,
-		fmt.Sprintf("%s/v1/products/%s/sync?tenant=%s", pantoURL, product, tenant),
-		bytes.NewReader(payloadBytes),
+		fmt.Sprintf("/v1/products/%s/sync", product),
+		fmt.Sprintf("tenant=%s", tenant),
+		payloadBytes,
 	)
-	if err != nil {
-		return echo.ErrInternalServerError
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("X-Opsway-Tenant-ID", tenant)
-	if key := strings.TrimSpace(h.InternalAgentKey); key != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+key)
-	}
-
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(httpReq)
 	if err != nil {
 		return c.JSON(http.StatusBadGateway, map[string]interface{}{"error": "Agent Context service is currently unreachable."})
 	}
-	defer resp.Body.Close()
-	respBytes, _ := io.ReadAll(resp.Body)
 	var parsed map[string]interface{}
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
 		parsed = map[string]interface{}{"raw": string(respBytes)}
 	}
-	return c.JSON(resp.StatusCode, parsed)
+	return c.JSON(statusCode, parsed)
 }
 
 type DeletePantomathProductRepoRequest struct {
@@ -1386,38 +1501,23 @@ func (h *Handlers) DeletePantomathProductRepo(c hs.AuthenticatedContext) error {
 	if product == "" || repo == "" {
 		return echo.ErrBadRequest
 	}
-	pantoURL := strings.TrimRight(h.PantomathURL, "/")
-	if pantoURL == "" {
-		pantoURL = "http://pantomath.pantomath.svc.cluster.local:8000"
-	}
 	tenant := fmt.Sprintf("team_%d", req.TeamID)
 	payloadBytes, _ := json.Marshal(map[string]string{"repo": repo})
 
-	httpReq, err := http.NewRequestWithContext(
+	statusCode, respBytes, err := h.doPantomathRequest(
 		c.Request().Context(),
+		req.TeamID,
 		http.MethodDelete,
-		fmt.Sprintf("%s/v1/products/%s/repos?tenant=%s", pantoURL, product, tenant),
-		bytes.NewReader(payloadBytes),
+		fmt.Sprintf("/v1/products/%s/repos", product),
+		fmt.Sprintf("tenant=%s", tenant),
+		payloadBytes,
 	)
-	if err != nil {
-		return echo.ErrInternalServerError
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("X-Opsway-Tenant-ID", tenant)
-	if key := strings.TrimSpace(h.InternalAgentKey); key != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+key)
-	}
-
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(httpReq)
 	if err != nil {
 		return c.JSON(http.StatusBadGateway, map[string]interface{}{"error": "Agent Context service is currently unreachable."})
 	}
-	defer resp.Body.Close()
-	respBytes, _ := io.ReadAll(resp.Body)
 	var parsed map[string]interface{}
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
 		parsed = map[string]interface{}{"raw": string(respBytes)}
 	}
-	return c.JSON(resp.StatusCode, parsed)
+	return c.JSON(statusCode, parsed)
 }
