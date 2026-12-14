@@ -92,11 +92,22 @@ type PantomathUsage struct {
 	MCPCalls                         int64                    `json:"mcpCalls"`
 }
 
+type TracesUsage struct {
+	Tier           entities.EntitlementTier `json:"tier"`
+	Enabled        bool                     `json:"enabled"`
+	Quotas         []QuotaItem              `json:"quotas"`
+	SpansIngested  int64                    `json:"spansIngested"`
+	TracesIngested int64                    `json:"tracesIngested"`
+	ErrorSpans     int64                    `json:"errorSpans"`
+	ActiveServices int64                    `json:"activeServices"`
+}
+
 type ProductsUsage struct {
 	Monitoring   MonitoringUsage   `json:"monitoring"`
 	LogSearch    LogSearchUsage    `json:"logSearch"`
 	ManagedAgent ManagedAgentUsage `json:"managedAgent"`
 	Pantomath    PantomathUsage    `json:"pantomath"`
+	Traces       TracesUsage       `json:"traces"`
 }
 
 type PlatformUsage struct {
@@ -228,6 +239,7 @@ type UpdateRetentionSettingsInput struct {
 type Service interface {
 	SetMonitoringConfig(monitoringURL, internalKey string)
 	SetAgentsConfig(agentsURL, internalKey string)
+	SetTracesConfig(tracesURL, internalKey string)
 	GetTeamUsage(ctx context.Context, teamID uint, from, to time.Time) (*TeamUsageResponse, error)
 	IncrementCounter(ctx context.Context, teamID uint, product entities.ProductSlug, metricKey string, delta int64) error
 	UpdateOverageSettings(ctx context.Context, teamID uint, allowOverage bool, spendCapCents *int) (*OverageSettings, error)
@@ -246,6 +258,8 @@ type serviceImpl struct {
 	monitoringHTTPClient  *http.Client
 	agentsURL             string
 	agentsInternalKey     string
+	tracesURL             string
+	tracesInternalKey     string
 	logSearchURL          string
 	logSearchAgentKey     string
 	pantomathURL          string
@@ -286,6 +300,54 @@ func (s *serviceImpl) SetMonitoringConfig(monitoringURL, internalKey string) {
 func (s *serviceImpl) SetAgentsConfig(agentsURL, internalKey string) {
 	s.agentsURL = strings.TrimRight(strings.TrimSpace(agentsURL), "/")
 	s.agentsInternalKey = strings.TrimSpace(internalKey)
+}
+
+func (s *serviceImpl) SetTracesConfig(tracesURL, internalKey string) {
+	s.tracesURL = strings.TrimRight(strings.TrimSpace(tracesURL), "/")
+	s.tracesInternalKey = strings.TrimSpace(internalKey)
+}
+
+func (s *serviceImpl) fetchTracesUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
+	if s.tracesURL == "" {
+		return nil, nil
+	}
+	client := s.monitoringHTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 3 * time.Second}
+	}
+	q := url.Values{}
+	q.Set("tenant", fmt.Sprintf("team_%d", teamID))
+	q.Set("from", from.UTC().Format(time.RFC3339))
+	q.Set("to", to.UTC().Format(time.RFC3339))
+	endpoint := fmt.Sprintf("%s/v1/internal/usage?%s", s.tracesURL, q.Encode())
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	internalKey := s.tracesInternalKey
+	if internalKey == "" {
+		internalKey = s.monitoringInternalKey
+	}
+	if internalKey == "" {
+		internalKey = s.logSearchAgentKey
+	}
+	if internalKey != "" {
+		req.Header.Set("Authorization", "Bearer "+internalKey)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("traces usage endpoint returned status %d", resp.StatusCode)
+	}
+	var snap hubsdk.ProductUsageSnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+		return nil, err
+	}
+	return &snap, nil
 }
 
 func (s *serviceImpl) fetchAgentsUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
@@ -1326,10 +1388,29 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 		pantoTotalQueries = pantoQueries
 	}
 
+	tracesEnt := getEnt(entities.ProductTraces)
+	var tracesSpans, tracesCount, tracesErrors, tracesServices int64
+	tracesSnap, tracesErr := s.fetchTracesUsage(ctx, teamID, from, to)
+	if tracesErr != nil {
+		upstreamErrors[entities.ProductTraces] = true
+	}
+	if tracesSnap != nil && tracesErr == nil {
+		tracesSpans = tracesSnap.Stats["spans"]
+		tracesCount = tracesSnap.Stats["traces"]
+		tracesErrors = tracesSnap.Stats["errors"]
+		tracesServices = tracesSnap.Stats["services"]
+	}
+	tracesLimit := float64(entities.DefaultMonthlyQuota(entities.ProductTraces, tracesEnt.Tier))
+	if tracesEnt.MonthlyQuota != 0 {
+		tracesLimit = float64(tracesEnt.MonthlyQuota)
+	}
+	tracesQuota := buildQuotaItem("spans", "Monthly Spans", float64(tracesSpans), tracesLimit, "spans", nil)
+
 	hasAnyPaidProduct := entities.IsPaidTier(monEnt.Tier) ||
 		entities.IsPaidTier(logEnt.Tier) ||
 		entities.IsPaidTier(agentEnt.Tier) ||
 		entities.IsPaidTier(pantoEnt.Tier) ||
+		entities.IsPaidTier(tracesEnt.Tier) ||
 		entities.IsPaidTier(entities.NormalizeTier(string(team.PaymentPlan)))
 	if platEnt, ok := entMap[entities.ProductPlatform]; ok && entities.IsPaidTier(platEnt.Tier) && platEnt.Enabled {
 		hasAnyPaidProduct = true
@@ -1479,6 +1560,15 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 				QueriesExecuted:                  pantoTotalQueries,
 				PantomathTriggeredInvestigations: pantoTriggeredInv,
 				MCPCalls:                         pantoMCPCalls,
+			},
+			Traces: TracesUsage{
+				Tier:           tracesEnt.Tier,
+				Enabled:        tracesEnt.Enabled,
+				Quotas:         []QuotaItem{tracesQuota},
+				SpansIngested:  tracesSpans,
+				TracesIngested: tracesCount,
+				ErrorSpans:     tracesErrors,
+				ActiveServices: tracesServices,
 			},
 		},
 		Platform: PlatformUsage{

@@ -93,6 +93,9 @@ log_search:
 agents:
   url: "http://agents:8080"
 
+traces:
+  url: "http://traces:8080"
+
 pantomath:
   enabled: true
   url: "http://pantomath:8000"

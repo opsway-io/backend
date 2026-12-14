@@ -202,6 +202,9 @@ func Register(
 	if mcpGatewayCfg.AgentsURL != "" {
 		usageService.SetAgentsConfig(mcpGatewayCfg.AgentsURL, monitoringInternalKey)
 	}
+	if mcpGatewayCfg.TracesURL != "" {
+		usageService.SetTracesConfig(mcpGatewayCfg.TracesURL, monitoringInternalKey)
+	}
 	lifecyclePublisher := hubcontrol.NewLifecyclePublisher(redisClient, logger.WithField("module", "hub_lifecycle"))
 	usageGuard := usage.NewGuard(
 		db,

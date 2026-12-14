@@ -59,6 +59,7 @@ type Config struct {
 	LogSearch      LogSearchConfig                       `mapstructure:"log_search"`
 	Pantomath      PantomathConfig                       `mapstructure:"pantomath"`
 	Agents         AgentsServiceConfig                   `mapstructure:"agents"`
+	Traces         TracesServiceConfig                   `mapstructure:"traces"`
 	Agent          AgentRunnerConfig                     `mapstructure:"agent"`
 	Platform       PlatformConfig                        `mapstructure:"platform"`
 	Telegram       TelegramConfig                        `mapstructure:"telegram"`
@@ -106,6 +107,11 @@ type PantomathConfig struct {
 // AgentsServiceConfig points Hub at the standalone Autonomous Agents product (opsway_agents).
 // When URL is set, Hub proxies agent triggers/events, pulls usage, and federates agents.* MCP tools.
 type AgentsServiceConfig struct {
+	URL string `mapstructure:"url" default:""`
+}
+
+// TracesServiceConfig points Hub at the standalone Distributed Tracing & APM product (opsway_traces).
+type TracesServiceConfig struct {
 	URL string `mapstructure:"url" default:""`
 }
 

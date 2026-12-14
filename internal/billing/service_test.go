@@ -44,7 +44,7 @@ func TestNormalizeTierAndCatalog(t *testing.T) {
 	assert.Equal(t, "eur", cat.Currency)
 	assert.True(t, cat.UnlimitedSeats)
 	assert.Empty(t, cat.Plans)
-	require.Len(t, cat.Addons, 4)
+	require.Len(t, cat.Addons, 5)
 	for _, addon := range cat.Addons {
 		require.Len(t, addon.Tiers, 3)
 		assert.Equal(t, entities.EntitlementTierFree, addon.Tiers[0].Tier)
@@ -171,7 +171,7 @@ func TestResetPeriodUsageAndSetProductEnabled(t *testing.T) {
 	svc := NewService(Config{}, db)
 	ents, err := svc.GetEntitlements(context.Background(), team.ID)
 	require.NoError(t, err)
-	assert.Len(t, ents, 4)
+	assert.Len(t, ents, 5)
 
 	// Simulate usage
 	require.NoError(t, db.Model(&entities.TeamEntitlement{}).

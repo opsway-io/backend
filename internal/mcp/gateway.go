@@ -72,6 +72,7 @@ type GatewayConfig struct {
 	PantomathURL       string
 	PantomathEnabled   bool
 	AgentsURL          string
+	TracesURL          string
 }
 
 type DataPlaneRouter interface {
@@ -440,6 +441,7 @@ func (g *gatewayImpl) ListTools(ctx context.Context, teamID uint) []Tool {
 		{entities.ProductLogSearch, "logs.", g.cfg.LogSearchURL, g.cfg.LogSearchAgentKey},
 		{entities.ProductPantomath, "pantomath.", g.cfg.PantomathURL, g.cfg.LogSearchAgentKey},
 		{entities.ProductManagedAgent, "agents.", g.cfg.AgentsURL, g.cfg.MonitoringAPIKey},
+		{entities.ProductTraces, "traces.", g.cfg.TracesURL, g.cfg.MonitoringAPIKey},
 	} {
 		if strings.TrimSpace(spec.baseURL) == "" || !g.isProductEnabled(ctx, teamID, spec.product) {
 			continue
@@ -538,6 +540,8 @@ func productForTool(toolName string) (entities.ProductSlug, bool) {
 		return entities.ProductPantomath, true
 	case strings.HasPrefix(toolName, "agents."):
 		return entities.ProductManagedAgent, true
+	case strings.HasPrefix(toolName, "traces."):
+		return entities.ProductTraces, true
 	default:
 		return "", false
 	}
@@ -552,6 +556,10 @@ func (g *gatewayImpl) CallTool(ctx context.Context, teamID uint, toolName string
 
 	if strings.HasPrefix(toolName, "agents.") {
 		return g.callAgentsMCP(ctx, teamID, toolName, args)
+	}
+
+	if strings.HasPrefix(toolName, "traces.") {
+		return g.callTracesMCP(ctx, teamID, toolName, args)
 	}
 
 	if strings.HasPrefix(toolName, "monitoring.") && strings.TrimSpace(g.cfg.MonitoringURL) != "" {
@@ -990,6 +998,68 @@ func (g *gatewayImpl) callAgentsMCP(ctx context.Context, teamID uint, toolName s
 	result, parseErr := parseMCPToolResponse(respBytes)
 	if parseErr != nil {
 		return textResult(map[string]interface{}{"error": parseErr.Error(), "tool": toolName, "product": "managed_agent"}, true), nil
+	}
+	return result, nil
+}
+
+func (g *gatewayImpl) callTracesMCP(ctx context.Context, teamID uint, toolName string, args map[string]interface{}) (*ToolCallResult, error) {
+	if res, handled, err := g.tryBYOCMCP(ctx, teamID, entities.ProductTraces, toolName, args); handled {
+		return res, err
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(g.cfg.TracesURL), "/")
+	if baseURL == "" {
+		return textResult(map[string]interface{}{
+			"error":   "Traces upstream URL is not configured",
+			"tool":    toolName,
+			"product": "traces",
+		}, true), nil
+	}
+	rpcReq := JSONRPCRequest{
+		JSONRPC: "2.0",
+		ID:      1,
+		Method:  "tools/call",
+		Params: mustMarshal(ToolCallParams{
+			Name:      toolName,
+			Arguments: args,
+		}),
+	}
+	bodyBytes, _ := json.Marshal(rpcReq)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/mcp", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return textResult(map[string]interface{}{"error": err.Error(), "tool": toolName}, true), nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	apiKey := strings.TrimSpace(g.cfg.MonitoringAPIKey)
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(g.cfg.LogSearchAgentKey)
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	req.Header.Set("X-Opsway-Tenant-ID", fmt.Sprintf("team_%d", teamID))
+	req.Header.Set("X-Opsway-Team-Id", fmt.Sprintf("%d", teamID))
+
+	resp, err := g.httpClient.Do(req)
+	if err != nil {
+		return textResult(map[string]interface{}{
+			"error":   fmt.Sprintf("traces MCP upstream unreachable: %v", err),
+			"tool":    toolName,
+			"product": "traces",
+		}, true), nil
+	}
+	defer resp.Body.Close()
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode != http.StatusOK {
+		return textResult(map[string]interface{}{
+			"error":   fmt.Sprintf("traces MCP returned HTTP %d", resp.StatusCode),
+			"tool":    toolName,
+			"product": "traces",
+		}, true), nil
+	}
+	result, parseErr := parseMCPToolResponse(respBytes)
+	if parseErr != nil {
+		return textResult(map[string]interface{}{"error": parseErr.Error(), "tool": toolName, "product": "traces"}, true), nil
 	}
 	return result, nil
 }

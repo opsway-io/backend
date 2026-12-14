@@ -12,6 +12,7 @@ const (
 	ProductLogSearch    ProductSlug = "log_search"
 	ProductPantomath    ProductSlug = "pantomath"
 	ProductManagedAgent ProductSlug = "managed_agent"
+	ProductTraces       ProductSlug = "traces"
 	ProductSchedule     ProductSlug = "schedule"
 	ProductPlatform     ProductSlug = "platform"
 	ProductWebhook      ProductSlug = "webhook"
@@ -273,6 +274,15 @@ func DefaultMonthlyQuota(product ProductSlug, tier EntitlementTier) int {
 			return 5 // 5 indexed projects
 		case EntitlementTierScale:
 			return 25 // 25 indexed projects (Managed SaaS; unlimited on BYOC)
+		}
+	case ProductTraces:
+		switch norm {
+		case EntitlementTierFree:
+			return 500000 // 500K spans / month
+		case EntitlementTierPro:
+			return 10000000 // 10M spans / month
+		case EntitlementTierScale:
+			return 100000000 // 100M spans / month (Managed SaaS; unlimited on BYOC)
 		}
 	case ProductPlatform:
 		if NormalizeTier(string(tier)) == EntitlementTierEnterprise {

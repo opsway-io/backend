@@ -86,6 +86,8 @@ func defaultDescription(p entities.ProductSlug) string {
 		return "Autonomous AI SRE agents, investigations, and MCP gateway"
 	case entities.ProductPantomath:
 		return "Pantomath service intelligence and deployment tracking"
+	case entities.ProductTraces:
+		return "OpenTelemetry distributed tracing, span waterfalls, and service dependency maps"
 	default:
 		return ""
 	}
