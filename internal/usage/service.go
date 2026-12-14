@@ -113,6 +113,16 @@ type IncidentsUsage struct {
 	Postmortems        int64                    `json:"postmortems"`
 }
 
+type RunbooksUsage struct {
+	Tier                entities.EntitlementTier `json:"tier"`
+	Enabled             bool                     `json:"enabled"`
+	Quotas              []QuotaItem              `json:"quotas"`
+	RunbooksTotal       int64                    `json:"runbooksTotal"`
+	ExecutionsTotal     int64                    `json:"executionsTotal"`
+	PendingApprovals    int64                    `json:"pendingApprovals"`
+	SucceededExecutions int64                    `json:"succeededExecutions"`
+}
+
 type ProductsUsage struct {
 	Monitoring   MonitoringUsage   `json:"monitoring"`
 	LogSearch    LogSearchUsage    `json:"logSearch"`
@@ -120,6 +130,7 @@ type ProductsUsage struct {
 	Pantomath    PantomathUsage    `json:"pantomath"`
 	Traces       TracesUsage       `json:"traces"`
 	Incidents    IncidentsUsage    `json:"incidents"`
+	Runbooks     RunbooksUsage     `json:"runbooks"`
 }
 
 type PlatformUsage struct {
@@ -253,6 +264,7 @@ type Service interface {
 	SetAgentsConfig(agentsURL, internalKey string)
 	SetTracesConfig(tracesURL, internalKey string)
 	SetIncidentsConfig(incidentsURL, internalKey string)
+	SetRunbooksConfig(runbooksURL, internalKey string)
 	GetTeamUsage(ctx context.Context, teamID uint, from, to time.Time) (*TeamUsageResponse, error)
 	IncrementCounter(ctx context.Context, teamID uint, product entities.ProductSlug, metricKey string, delta int64) error
 	UpdateOverageSettings(ctx context.Context, teamID uint, allowOverage bool, spendCapCents *int) (*OverageSettings, error)
@@ -275,6 +287,8 @@ type serviceImpl struct {
 	tracesInternalKey     string
 	incidentsURL          string
 	incidentsInternalKey  string
+	runbooksURL           string
+	runbooksInternalKey   string
 	logSearchURL          string
 	logSearchAgentKey     string
 	pantomathURL          string
@@ -325,6 +339,54 @@ func (s *serviceImpl) SetTracesConfig(tracesURL, internalKey string) {
 func (s *serviceImpl) SetIncidentsConfig(incidentsURL, internalKey string) {
 	s.incidentsURL = strings.TrimRight(strings.TrimSpace(incidentsURL), "/")
 	s.incidentsInternalKey = strings.TrimSpace(internalKey)
+}
+
+func (s *serviceImpl) SetRunbooksConfig(runbooksURL, internalKey string) {
+	s.runbooksURL = strings.TrimRight(strings.TrimSpace(runbooksURL), "/")
+	s.runbooksInternalKey = strings.TrimSpace(internalKey)
+}
+
+func (s *serviceImpl) fetchRunbooksUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
+	if s.runbooksURL == "" {
+		return nil, nil
+	}
+	client := s.monitoringHTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 3 * time.Second}
+	}
+	q := url.Values{}
+	q.Set("tenant", fmt.Sprintf("team_%d", teamID))
+	q.Set("from", from.UTC().Format(time.RFC3339))
+	q.Set("to", to.UTC().Format(time.RFC3339))
+	endpoint := fmt.Sprintf("%s/v1/internal/usage?%s", s.runbooksURL, q.Encode())
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	internalKey := s.runbooksInternalKey
+	if internalKey == "" {
+		internalKey = s.monitoringInternalKey
+	}
+	if internalKey == "" {
+		internalKey = s.logSearchAgentKey
+	}
+	if internalKey != "" {
+		req.Header.Set("Authorization", "Bearer "+internalKey)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("runbooks usage endpoint returned status %d", resp.StatusCode)
+	}
+	var snap hubsdk.ProductUsageSnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+		return nil, err
+	}
+	return &snap, nil
 }
 
 func (s *serviceImpl) fetchIncidentsUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
@@ -1488,12 +1550,31 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	}
 	incQuota := buildQuotaItem("incidents", "Monthly Incidents", float64(incTotal), incLimit, "incidents", nil)
 
+	rbEnt := getEnt(entities.ProductRunbooks)
+	var rbTotal, rbExecs, rbPending, rbSucceeded int64
+	rbSnap, rbErr := s.fetchRunbooksUsage(ctx, teamID, from, to)
+	if rbErr != nil {
+		upstreamErrors[entities.ProductRunbooks] = true
+	}
+	if rbSnap != nil && rbErr == nil {
+		rbTotal = rbSnap.Stats["runbooks"]
+		rbExecs = rbSnap.Stats["executions"]
+		rbPending = rbSnap.Stats["pendingApprovals"]
+		rbSucceeded = rbSnap.Stats["succeededExecutions"]
+	}
+	rbLimit := float64(entities.DefaultMonthlyQuota(entities.ProductRunbooks, rbEnt.Tier))
+	if rbEnt.MonthlyQuota != 0 {
+		rbLimit = float64(rbEnt.MonthlyQuota)
+	}
+	rbQuota := buildQuotaItem("executions", "Monthly Executions", float64(rbExecs), rbLimit, "executions", nil)
+
 	hasAnyPaidProduct := entities.IsPaidTier(monEnt.Tier) ||
 		entities.IsPaidTier(logEnt.Tier) ||
 		entities.IsPaidTier(agentEnt.Tier) ||
 		entities.IsPaidTier(pantoEnt.Tier) ||
 		entities.IsPaidTier(tracesEnt.Tier) ||
 		entities.IsPaidTier(incEnt.Tier) ||
+		entities.IsPaidTier(rbEnt.Tier) ||
 		entities.IsPaidTier(entities.NormalizeTier(string(team.PaymentPlan)))
 	if platEnt, ok := entMap[entities.ProductPlatform]; ok && entities.IsPaidTier(platEnt.Tier) && platEnt.Enabled {
 		hasAnyPaidProduct = true
@@ -1662,6 +1743,15 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 				Schedules:          incSchedules,
 				EscalationPolicies: incPolicies,
 				Postmortems:        incPostmortems,
+			},
+			Runbooks: RunbooksUsage{
+				Tier:                rbEnt.Tier,
+				Enabled:             rbEnt.Enabled,
+				Quotas:              []QuotaItem{rbQuota},
+				RunbooksTotal:       rbTotal,
+				ExecutionsTotal:     rbExecs,
+				PendingApprovals:    rbPending,
+				SucceededExecutions: rbSucceeded,
 			},
 		},
 		Platform: PlatformUsage{

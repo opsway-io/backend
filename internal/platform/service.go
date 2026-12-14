@@ -90,6 +90,8 @@ func defaultDescription(p entities.ProductSlug) string {
 		return "OpenTelemetry distributed tracing, span waterfalls, and service dependency maps"
 	case entities.ProductIncidents:
 		return "On-call rotation schedules, escalation policies, incident timelines, and AI-assisted blameless postmortems"
+	case entities.ProductRunbooks:
+		return "Versioned executable remediation runbooks with approval gates, dry-run checks, and BYOC execution"
 	default:
 		return ""
 	}

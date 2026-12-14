@@ -42,6 +42,7 @@ func AllProducts() []ProductSlug {
 		ProductPantomath,
 		ProductTraces,
 		ProductIncidents,
+		ProductRunbooks,
 	}
 }
 

@@ -349,6 +349,7 @@ func runAPI(cmd *cobra.Command, args []string) {
 		AgentsURL:          conf.Agents.URL,
 		TracesURL:          conf.Traces.URL,
 		IncidentsURL:       conf.Incidents.URL,
+		RunbooksURL:        conf.Runbooks.URL,
 	}
 
 	srv, err := rest.NewServer(

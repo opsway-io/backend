@@ -35,6 +35,7 @@ func (s *serviceImpl) GetEntitlements(ctx context.Context, teamID uint) ([]entit
 			entities.ProductManagedAgent,
 			entities.ProductTraces,
 			entities.ProductIncidents,
+			entities.ProductRunbooks,
 		}
 		for _, prod := range defaults {
 			ent := entities.TeamEntitlement{
