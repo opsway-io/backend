@@ -76,6 +76,10 @@ type GatewayConfig struct {
 	IncidentsURL       string
 	RunbooksURL        string
 	ChangesURL         string
+	ClustersURL        string
+	LLMURL             string
+	FinOpsURL          string
+	SecurityURL        string
 }
 
 type DataPlaneRouter interface {
@@ -448,6 +452,10 @@ func (g *gatewayImpl) ListTools(ctx context.Context, teamID uint) []Tool {
 		{entities.ProductIncidents, "incidents.", g.cfg.IncidentsURL, g.cfg.MonitoringAPIKey},
 		{entities.ProductRunbooks, "runbooks.", g.cfg.RunbooksURL, g.cfg.MonitoringAPIKey},
 		{entities.ProductChanges, "changes.", g.cfg.ChangesURL, g.cfg.MonitoringAPIKey},
+		{entities.ProductClusters, "clusters.", g.cfg.ClustersURL, g.cfg.MonitoringAPIKey},
+		{entities.ProductLLM, "llm.", g.cfg.LLMURL, g.cfg.MonitoringAPIKey},
+		{entities.ProductFinOps, "finops.", g.cfg.FinOpsURL, g.cfg.MonitoringAPIKey},
+		{entities.ProductSecurity, "security.", g.cfg.SecurityURL, g.cfg.MonitoringAPIKey},
 	} {
 		if strings.TrimSpace(spec.baseURL) == "" || !g.isProductEnabled(ctx, teamID, spec.product) {
 			continue
@@ -554,6 +562,14 @@ func productForTool(toolName string) (entities.ProductSlug, bool) {
 		return entities.ProductRunbooks, true
 	case strings.HasPrefix(toolName, "changes."):
 		return entities.ProductChanges, true
+	case strings.HasPrefix(toolName, "clusters."):
+		return entities.ProductClusters, true
+	case strings.HasPrefix(toolName, "llm."):
+		return entities.ProductLLM, true
+	case strings.HasPrefix(toolName, "finops."):
+		return entities.ProductFinOps, true
+	case strings.HasPrefix(toolName, "security."):
+		return entities.ProductSecurity, true
 	default:
 		return "", false
 	}
@@ -583,7 +599,19 @@ func (g *gatewayImpl) CallTool(ctx context.Context, teamID uint, toolName string
 	}
 
 	if strings.HasPrefix(toolName, "changes.") {
-		return g.callChangesMCP(ctx, teamID, toolName, args)
+		return g.callProductMCP(ctx, teamID, entities.ProductChanges, g.cfg.ChangesURL, toolName, args)
+	}
+	if strings.HasPrefix(toolName, "clusters.") {
+		return g.callProductMCP(ctx, teamID, entities.ProductClusters, g.cfg.ClustersURL, toolName, args)
+	}
+	if strings.HasPrefix(toolName, "llm.") {
+		return g.callProductMCP(ctx, teamID, entities.ProductLLM, g.cfg.LLMURL, toolName, args)
+	}
+	if strings.HasPrefix(toolName, "finops.") {
+		return g.callProductMCP(ctx, teamID, entities.ProductFinOps, g.cfg.FinOpsURL, toolName, args)
+	}
+	if strings.HasPrefix(toolName, "security.") {
+		return g.callProductMCP(ctx, teamID, entities.ProductSecurity, g.cfg.SecurityURL, toolName, args)
 	}
 
 	if strings.HasPrefix(toolName, "monitoring.") && strings.TrimSpace(g.cfg.MonitoringURL) != "" {
@@ -1212,16 +1240,16 @@ func (g *gatewayImpl) callRunbooksMCP(ctx context.Context, teamID uint, toolName
 	return result, nil
 }
 
-func (g *gatewayImpl) callChangesMCP(ctx context.Context, teamID uint, toolName string, args map[string]interface{}) (*ToolCallResult, error) {
-	if res, handled, err := g.tryBYOCMCP(ctx, teamID, entities.ProductChanges, toolName, args); handled {
+func (g *gatewayImpl) callProductMCP(ctx context.Context, teamID uint, product entities.ProductSlug, rawURL, toolName string, args map[string]interface{}) (*ToolCallResult, error) {
+	if res, handled, err := g.tryBYOCMCP(ctx, teamID, product, toolName, args); handled {
 		return res, err
 	}
-	baseURL := strings.TrimRight(strings.TrimSpace(g.cfg.ChangesURL), "/")
+	baseURL := strings.TrimRight(strings.TrimSpace(rawURL), "/")
 	if baseURL == "" {
 		return textResult(map[string]interface{}{
-			"error":   "Changes upstream URL is not configured",
+			"error":   fmt.Sprintf("%s upstream URL is not configured", product),
 			"tool":    toolName,
-			"product": "changes",
+			"product": string(product),
 		}, true), nil
 	}
 	rpcReq := JSONRPCRequest{
@@ -1253,23 +1281,23 @@ func (g *gatewayImpl) callChangesMCP(ctx context.Context, teamID uint, toolName 
 	resp, err := g.httpClient.Do(req)
 	if err != nil {
 		return textResult(map[string]interface{}{
-			"error":   fmt.Sprintf("changes MCP upstream unreachable: %v", err),
+			"error":   fmt.Sprintf("%s MCP upstream unreachable: %v", product, err),
 			"tool":    toolName,
-			"product": "changes",
+			"product": string(product),
 		}, true), nil
 	}
 	defer resp.Body.Close()
 	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode != http.StatusOK {
 		return textResult(map[string]interface{}{
-			"error":   fmt.Sprintf("changes MCP returned HTTP %d", resp.StatusCode),
+			"error":   fmt.Sprintf("%s MCP returned HTTP %d", product, resp.StatusCode),
 			"tool":    toolName,
-			"product": "changes",
+			"product": string(product),
 		}, true), nil
 	}
 	result, parseErr := parseMCPToolResponse(respBytes)
 	if parseErr != nil {
-		return textResult(map[string]interface{}{"error": parseErr.Error(), "tool": toolName, "product": "changes"}, true), nil
+		return textResult(map[string]interface{}{"error": parseErr.Error(), "tool": toolName, "product": string(product)}, true), nil
 	}
 	return result, nil
 }

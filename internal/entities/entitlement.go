@@ -16,6 +16,10 @@ const (
 	ProductIncidents    ProductSlug = "incidents"
 	ProductRunbooks     ProductSlug = "runbooks"
 	ProductChanges      ProductSlug = "changes"
+	ProductClusters     ProductSlug = "clusters"
+	ProductLLM          ProductSlug = "llm"
+	ProductFinOps       ProductSlug = "finops"
+	ProductSecurity     ProductSlug = "security"
 	ProductSchedule     ProductSlug = "schedule"
 	ProductPlatform     ProductSlug = "platform"
 	ProductWebhook      ProductSlug = "webhook"
@@ -313,6 +317,42 @@ func DefaultMonthlyQuota(product ProductSlug, tier EntitlementTier) int {
 			return 2500 // 2,500 change events / month
 		case EntitlementTierScale:
 			return -1 // unlimited changes
+		}
+	case ProductClusters:
+		switch norm {
+		case EntitlementTierFree:
+			return 5 // 5 Kubernetes nodes
+		case EntitlementTierPro:
+			return 50 // 50 Kubernetes nodes
+		case EntitlementTierScale:
+			return -1 // unlimited nodes
+		}
+	case ProductLLM:
+		switch norm {
+		case EntitlementTierFree:
+			return 10000 // 10k LLM requests / month
+		case EntitlementTierPro:
+			return 500000 // 500k LLM requests / month
+		case EntitlementTierScale:
+			return -1 // unlimited requests
+		}
+	case ProductFinOps:
+		switch norm {
+		case EntitlementTierFree:
+			return 10 // 10 tracked services
+		case EntitlementTierPro:
+			return 150 // 150 tracked services
+		case EntitlementTierScale:
+			return -1 // unlimited services
+		}
+	case ProductSecurity:
+		switch norm {
+		case EntitlementTierFree:
+			return 250 // 250 tracked findings
+		case EntitlementTierPro:
+			return 5000 // 5,000 tracked findings
+		case EntitlementTierScale:
+			return -1 // unlimited findings
 		}
 	case ProductPlatform:
 		if NormalizeTier(string(tier)) == EntitlementTierEnterprise {

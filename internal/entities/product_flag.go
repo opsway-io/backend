@@ -44,6 +44,10 @@ func AllProducts() []ProductSlug {
 		ProductIncidents,
 		ProductRunbooks,
 		ProductChanges,
+		ProductClusters,
+		ProductLLM,
+		ProductFinOps,
+		ProductSecurity,
 	}
 }
 

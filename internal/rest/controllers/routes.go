@@ -214,6 +214,18 @@ func Register(
 	if mcpGatewayCfg.ChangesURL != "" {
 		usageService.SetChangesConfig(mcpGatewayCfg.ChangesURL, monitoringInternalKey)
 	}
+	if mcpGatewayCfg.ClustersURL != "" {
+		usageService.SetClustersConfig(mcpGatewayCfg.ClustersURL, monitoringInternalKey)
+	}
+	if mcpGatewayCfg.LLMURL != "" {
+		usageService.SetLLMConfig(mcpGatewayCfg.LLMURL, monitoringInternalKey)
+	}
+	if mcpGatewayCfg.FinOpsURL != "" {
+		usageService.SetFinOpsConfig(mcpGatewayCfg.FinOpsURL, monitoringInternalKey)
+	}
+	if mcpGatewayCfg.SecurityURL != "" {
+		usageService.SetSecurityConfig(mcpGatewayCfg.SecurityURL, monitoringInternalKey)
+	}
 	lifecyclePublisher := hubcontrol.NewLifecyclePublisher(redisClient, logger.WithField("module", "hub_lifecycle"))
 	usageGuard := usage.NewGuard(
 		db,

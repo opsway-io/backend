@@ -104,6 +104,10 @@ func TeamsAndUsers(db *gorm.DB) {
 		entities.ProductIncidents,
 		entities.ProductRunbooks,
 		entities.ProductChanges,
+		entities.ProductClusters,
+		entities.ProductLLM,
+		entities.ProductFinOps,
+		entities.ProductSecurity,
 	} {
 		var ent entities.TeamEntitlement
 		db.Where(entities.TeamEntitlement{TeamID: t.ID, Product: prod}).FirstOrCreate(&ent, entities.TeamEntitlement{
