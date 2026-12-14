@@ -211,6 +211,9 @@ func Register(
 	if mcpGatewayCfg.RunbooksURL != "" {
 		usageService.SetRunbooksConfig(mcpGatewayCfg.RunbooksURL, monitoringInternalKey)
 	}
+	if mcpGatewayCfg.ChangesURL != "" {
+		usageService.SetChangesConfig(mcpGatewayCfg.ChangesURL, monitoringInternalKey)
+	}
 	lifecyclePublisher := hubcontrol.NewLifecyclePublisher(redisClient, logger.WithField("module", "hub_lifecycle"))
 	usageGuard := usage.NewGuard(
 		db,

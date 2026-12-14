@@ -15,6 +15,7 @@ const (
 	ProductTraces       ProductSlug = "traces"
 	ProductIncidents    ProductSlug = "incidents"
 	ProductRunbooks     ProductSlug = "runbooks"
+	ProductChanges      ProductSlug = "changes"
 	ProductSchedule     ProductSlug = "schedule"
 	ProductPlatform     ProductSlug = "platform"
 	ProductWebhook      ProductSlug = "webhook"
@@ -303,6 +304,15 @@ func DefaultMonthlyQuota(product ProductSlug, tier EntitlementTier) int {
 			return 500 // 500 runbook executions / month
 		case EntitlementTierScale:
 			return -1 // unlimited executions
+		}
+	case ProductChanges:
+		switch norm {
+		case EntitlementTierFree:
+			return 100 // 100 change events / month
+		case EntitlementTierPro:
+			return 2500 // 2,500 change events / month
+		case EntitlementTierScale:
+			return -1 // unlimited changes
 		}
 	case ProductPlatform:
 		if NormalizeTier(string(tier)) == EntitlementTierEnterprise {

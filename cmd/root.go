@@ -62,6 +62,7 @@ type Config struct {
 	Traces         TracesServiceConfig                   `mapstructure:"traces"`
 	Incidents      IncidentsServiceConfig                `mapstructure:"incidents"`
 	Runbooks       RunbooksServiceConfig                 `mapstructure:"runbooks"`
+	Changes        ChangesServiceConfig                  `mapstructure:"changes"`
 	Agent          AgentRunnerConfig                     `mapstructure:"agent"`
 	Platform       PlatformConfig                        `mapstructure:"platform"`
 	Telegram       TelegramConfig                        `mapstructure:"telegram"`
@@ -124,6 +125,11 @@ type IncidentsServiceConfig struct {
 
 // RunbooksServiceConfig points Hub at the standalone Executable Runbooks product (opsway_runbooks).
 type RunbooksServiceConfig struct {
+	URL string `mapstructure:"url" default:""`
+}
+
+// ChangesServiceConfig points Hub at the standalone Change Intelligence product (opsway_changes).
+type ChangesServiceConfig struct {
 	URL string `mapstructure:"url" default:""`
 }
 

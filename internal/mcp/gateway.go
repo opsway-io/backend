@@ -75,6 +75,7 @@ type GatewayConfig struct {
 	TracesURL          string
 	IncidentsURL       string
 	RunbooksURL        string
+	ChangesURL         string
 }
 
 type DataPlaneRouter interface {
@@ -446,6 +447,7 @@ func (g *gatewayImpl) ListTools(ctx context.Context, teamID uint) []Tool {
 		{entities.ProductTraces, "traces.", g.cfg.TracesURL, g.cfg.MonitoringAPIKey},
 		{entities.ProductIncidents, "incidents.", g.cfg.IncidentsURL, g.cfg.MonitoringAPIKey},
 		{entities.ProductRunbooks, "runbooks.", g.cfg.RunbooksURL, g.cfg.MonitoringAPIKey},
+		{entities.ProductChanges, "changes.", g.cfg.ChangesURL, g.cfg.MonitoringAPIKey},
 	} {
 		if strings.TrimSpace(spec.baseURL) == "" || !g.isProductEnabled(ctx, teamID, spec.product) {
 			continue
@@ -550,6 +552,8 @@ func productForTool(toolName string) (entities.ProductSlug, bool) {
 		return entities.ProductIncidents, true
 	case strings.HasPrefix(toolName, "runbooks."):
 		return entities.ProductRunbooks, true
+	case strings.HasPrefix(toolName, "changes."):
+		return entities.ProductChanges, true
 	default:
 		return "", false
 	}
@@ -576,6 +580,10 @@ func (g *gatewayImpl) CallTool(ctx context.Context, teamID uint, toolName string
 
 	if strings.HasPrefix(toolName, "runbooks.") {
 		return g.callRunbooksMCP(ctx, teamID, toolName, args)
+	}
+
+	if strings.HasPrefix(toolName, "changes.") {
+		return g.callChangesMCP(ctx, teamID, toolName, args)
 	}
 
 	if strings.HasPrefix(toolName, "monitoring.") && strings.TrimSpace(g.cfg.MonitoringURL) != "" {
@@ -1200,6 +1208,68 @@ func (g *gatewayImpl) callRunbooksMCP(ctx context.Context, teamID uint, toolName
 	result, parseErr := parseMCPToolResponse(respBytes)
 	if parseErr != nil {
 		return textResult(map[string]interface{}{"error": parseErr.Error(), "tool": toolName, "product": "runbooks"}, true), nil
+	}
+	return result, nil
+}
+
+func (g *gatewayImpl) callChangesMCP(ctx context.Context, teamID uint, toolName string, args map[string]interface{}) (*ToolCallResult, error) {
+	if res, handled, err := g.tryBYOCMCP(ctx, teamID, entities.ProductChanges, toolName, args); handled {
+		return res, err
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(g.cfg.ChangesURL), "/")
+	if baseURL == "" {
+		return textResult(map[string]interface{}{
+			"error":   "Changes upstream URL is not configured",
+			"tool":    toolName,
+			"product": "changes",
+		}, true), nil
+	}
+	rpcReq := JSONRPCRequest{
+		JSONRPC: "2.0",
+		ID:      1,
+		Method:  "tools/call",
+		Params: mustMarshal(ToolCallParams{
+			Name:      toolName,
+			Arguments: args,
+		}),
+	}
+	bodyBytes, _ := json.Marshal(rpcReq)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/mcp", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return textResult(map[string]interface{}{"error": err.Error(), "tool": toolName}, true), nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	apiKey := strings.TrimSpace(g.cfg.MonitoringAPIKey)
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(g.cfg.LogSearchAgentKey)
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	req.Header.Set("X-Opsway-Tenant-ID", fmt.Sprintf("team_%d", teamID))
+	req.Header.Set("X-Opsway-Team-Id", fmt.Sprintf("%d", teamID))
+
+	resp, err := g.httpClient.Do(req)
+	if err != nil {
+		return textResult(map[string]interface{}{
+			"error":   fmt.Sprintf("changes MCP upstream unreachable: %v", err),
+			"tool":    toolName,
+			"product": "changes",
+		}, true), nil
+	}
+	defer resp.Body.Close()
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode != http.StatusOK {
+		return textResult(map[string]interface{}{
+			"error":   fmt.Sprintf("changes MCP returned HTTP %d", resp.StatusCode),
+			"tool":    toolName,
+			"product": "changes",
+		}, true), nil
+	}
+	result, parseErr := parseMCPToolResponse(respBytes)
+	if parseErr != nil {
+		return textResult(map[string]interface{}{"error": parseErr.Error(), "tool": toolName, "product": "changes"}, true), nil
 	}
 	return result, nil
 }

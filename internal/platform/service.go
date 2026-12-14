@@ -92,6 +92,8 @@ func defaultDescription(p entities.ProductSlug) string {
 		return "On-call rotation schedules, escalation policies, incident timelines, and AI-assisted blameless postmortems"
 	case entities.ProductRunbooks:
 		return "Versioned executable remediation runbooks with approval gates, dry-run checks, and BYOC execution"
+	case entities.ProductChanges:
+		return "Unified deployment & release timeline with pre-deploy risk scoring, blast-radius tracking, and RCA correlation"
 	default:
 		return ""
 	}

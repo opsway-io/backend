@@ -102,6 +102,9 @@ incidents:
 runbooks:
   url: "http://runbooks:8080"
 
+changes:
+  url: "http://changes:8080"
+
 pantomath:
   enabled: true
   url: "http://pantomath:8000"

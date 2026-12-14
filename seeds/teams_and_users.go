@@ -103,6 +103,7 @@ func TeamsAndUsers(db *gorm.DB) {
 		entities.ProductTraces,
 		entities.ProductIncidents,
 		entities.ProductRunbooks,
+		entities.ProductChanges,
 	} {
 		var ent entities.TeamEntitlement
 		db.Where(entities.TeamEntitlement{TeamID: t.ID, Product: prod}).FirstOrCreate(&ent, entities.TeamEntitlement{
