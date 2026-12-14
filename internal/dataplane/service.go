@@ -57,6 +57,7 @@ type Service interface {
 	Configure(ctx context.Context, teamID uint, product entities.ProductSlug, input ConfigureInput) (*ConfigureResult, error)
 	RotateToken(ctx context.Context, teamID uint, product entities.ProductSlug) (*ConfigureResult, error)
 	Delete(ctx context.Context, teamID uint, product entities.ProductSlug) error
+	DeleteAllForTeam(ctx context.Context, teamID uint) error
 	AuthenticateRelayToken(ctx context.Context, rawToken string) (*entities.TeamDataPlane, error)
 	ServeTunnel(teamID uint, product entities.ProductSlug, conn *websocket.Conn, initialMeta HelloFrame)
 	IsBYOCEnabled(ctx context.Context, teamID uint, product entities.ProductSlug) (bool, error)
@@ -351,6 +352,23 @@ func (s *serviceImpl) Delete(ctx context.Context, teamID uint, product entities.
 	}
 	return s.db.WithContext(ctx).
 		Where("team_id = ? AND product = ?", teamID, product).
+		Delete(&entities.TeamDataPlane{}).Error
+}
+
+func (s *serviceImpl) DeleteAllForTeam(ctx context.Context, teamID uint) error {
+	for _, p := range []entities.ProductSlug{
+		entities.ProductMonitoring,
+		entities.ProductLogSearch,
+		entities.ProductPantomath,
+		entities.ProductManagedAgent,
+	} {
+		s.broker.Disconnect(teamID, p)
+	}
+	if s.db == nil {
+		return nil
+	}
+	return s.db.WithContext(ctx).
+		Where("team_id = ?", teamID).
 		Delete(&entities.TeamDataPlane{}).Error
 }
 

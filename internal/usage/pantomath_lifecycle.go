@@ -129,6 +129,9 @@ func (g *Guard) ReconcileTeamStripePlan(ctx context.Context, team *entities.Team
 		team.PaymentPlan = resolvedPlan
 		_ = g.db.WithContext(ctx).Model(&entities.Team{}).Where("id = ?", team.ID).Update("payment_plan", resolvedPlan).Error
 		_ = g.SyncPlanEntitlements(ctx, team)
+		if g.lifecyclePub != nil {
+			_ = g.lifecyclePub.PublishEntitlementChanged(ctx, team.ID, "", string(resolvedPlan), true)
+		}
 	}
 }
 

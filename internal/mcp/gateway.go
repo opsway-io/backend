@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/opsway-io/backend/internal/check"
@@ -70,6 +71,7 @@ type GatewayConfig struct {
 	LogSearchAgentKey  string
 	PantomathURL       string
 	PantomathEnabled   bool
+	AgentsURL          string
 }
 
 type DataPlaneRouter interface {
@@ -88,6 +90,11 @@ type Gateway interface {
 	SetTokenMinter(minter TokenMinter)
 }
 
+type cachedUpstreamTools struct {
+	tools     []Tool
+	fetchedAt time.Time
+}
+
 type gatewayImpl struct {
 	cfg             GatewayConfig
 	db              *gorm.DB
@@ -98,6 +105,8 @@ type gatewayImpl struct {
 	tokenMinter     TokenMinter
 	logger          *logrus.Entry
 	httpClient      *http.Client
+	toolCacheMu     sync.RWMutex
+	toolCache       map[entities.ProductSlug]cachedUpstreamTools
 }
 
 func (g *gatewayImpl) SetDataPlaneRouter(router DataPlaneRouter) {
@@ -388,7 +397,135 @@ func (g *gatewayImpl) ListTools(ctx context.Context, teamID uint) []Tool {
 		)
 	}
 
+	if g.isProductEnabled(ctx, teamID, entities.ProductManagedAgent) && strings.TrimSpace(g.cfg.AgentsURL) != "" {
+		tools = append(tools,
+			Tool{
+				Name:        "agents.list_investigations",
+				Description: "List recent Autonomous SRE Agent investigations for this workspace.",
+				InputSchema: map[string]interface{}{
+					"type": "object",
+					"properties": map[string]interface{}{
+						"limit": map[string]interface{}{"type": "integer", "description": "Maximum number of investigations to return (default 10)"},
+					},
+				},
+			},
+			Tool{
+				Name:        "agents.trigger_investigation",
+				Description: "Launch a new Autonomous SRE Agent investigation for a service or prompt.",
+				InputSchema: map[string]interface{}{
+					"type": "object",
+					"properties": map[string]interface{}{
+						"service": map[string]interface{}{"type": "string", "description": "Target service name"},
+						"prompt":  map[string]interface{}{"type": "string", "description": "Investigation prompt or incident summary"},
+					},
+					"required": []string{"prompt"},
+				},
+			},
+		)
+	}
+
+	// Merge any dynamically discovered upstream tools (60s TTL cache) so newly added product tools
+	// are automatically federated without requiring Hub redeploys.
+	existing := make(map[string]struct{}, len(tools))
+	for _, t := range tools {
+		existing[t.Name] = struct{}{}
+	}
+	for _, spec := range []struct {
+		product entities.ProductSlug
+		prefix  string
+		baseURL string
+		apiKey  string
+	}{
+		{entities.ProductMonitoring, "monitoring.", g.cfg.MonitoringURL, g.cfg.MonitoringAPIKey},
+		{entities.ProductLogSearch, "logs.", g.cfg.LogSearchURL, g.cfg.LogSearchAgentKey},
+		{entities.ProductPantomath, "pantomath.", g.cfg.PantomathURL, g.cfg.LogSearchAgentKey},
+		{entities.ProductManagedAgent, "agents.", g.cfg.AgentsURL, g.cfg.MonitoringAPIKey},
+	} {
+		if strings.TrimSpace(spec.baseURL) == "" || !g.isProductEnabled(ctx, teamID, spec.product) {
+			continue
+		}
+		for _, dt := range g.fetchUpstreamToolsCached(ctx, teamID, spec.product, spec.prefix, spec.baseURL, spec.apiKey) {
+			if _, dup := existing[dt.Name]; !dup {
+				existing[dt.Name] = struct{}{}
+				tools = append(tools, dt)
+			}
+		}
+	}
+
 	return tools
+}
+
+func (g *gatewayImpl) fetchUpstreamToolsCached(
+	ctx context.Context,
+	teamID uint,
+	product entities.ProductSlug,
+	prefix, baseURL, apiKey string,
+) []Tool {
+	g.toolCacheMu.RLock()
+	if g.toolCache != nil {
+		if entry, ok := g.toolCache[product]; ok && time.Since(entry.fetchedAt) < 60*time.Second {
+			g.toolCacheMu.RUnlock()
+			return entry.tools
+		}
+	}
+	g.toolCacheMu.RUnlock()
+
+	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	rpcReq := JSONRPCRequest{JSONRPC: "2.0", ID: 1, Method: "tools/list"}
+	bodyBytes, _ := json.Marshal(rpcReq)
+	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/mcp", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if strings.TrimSpace(apiKey) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
+	}
+	if teamID > 0 {
+		req.Header.Set("X-Opsway-Tenant-ID", fmt.Sprintf("team_%d", teamID))
+	}
+
+	resp, err := g.httpClient.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil
+	}
+	var parsed struct {
+		Result struct {
+			Tools []Tool `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil
+	}
+	out := make([]Tool, 0, len(parsed.Result.Tools))
+	for _, t := range parsed.Result.Tools {
+		if t.Name == "" {
+			continue
+		}
+		if !strings.HasPrefix(t.Name, prefix) {
+			t.Name = prefix + t.Name
+		}
+		out = append(out, t)
+	}
+
+	g.toolCacheMu.Lock()
+	if g.toolCache == nil {
+		g.toolCache = make(map[entities.ProductSlug]cachedUpstreamTools)
+	}
+	g.toolCache[product] = cachedUpstreamTools{tools: out, fetchedAt: time.Now()}
+	g.toolCacheMu.Unlock()
+	return out
 }
 
 func productForTool(toolName string) (entities.ProductSlug, bool) {
@@ -399,6 +536,8 @@ func productForTool(toolName string) (entities.ProductSlug, bool) {
 		return entities.ProductLogSearch, true
 	case strings.HasPrefix(toolName, "pantomath."):
 		return entities.ProductPantomath, true
+	case strings.HasPrefix(toolName, "agents."):
+		return entities.ProductManagedAgent, true
 	default:
 		return "", false
 	}
@@ -409,6 +548,10 @@ func (g *gatewayImpl) CallTool(ctx context.Context, teamID uint, toolName string
 		return textResult(map[string]interface{}{
 			"error": fmt.Sprintf("product %s is disabled for this team", prod),
 		}, true), nil
+	}
+
+	if strings.HasPrefix(toolName, "agents.") {
+		return g.callAgentsMCP(ctx, teamID, toolName, args)
 	}
 
 	if strings.HasPrefix(toolName, "monitoring.") && strings.TrimSpace(g.cfg.MonitoringURL) != "" {
@@ -774,24 +917,81 @@ func (g *gatewayImpl) callLogSearchMCP(ctx context.Context, teamID uint, upstrea
 		}, true), nil
 	}
 
-	var rpcResp struct {
-		Result *ToolCallResult `json:"result"`
-		Error  *struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(respBytes, &rpcResp); err == nil && rpcResp.Result != nil && len(rpcResp.Result.Content) > 0 {
-		return rpcResp.Result, nil
-	}
-	errMsg := "invalid or empty JSON-RPC response from log-search MCP"
-	if rpcResp.Error != nil && rpcResp.Error.Message != "" {
-		errMsg = rpcResp.Error.Message
+	if result, parseErr := parseMCPToolResponse(respBytes); parseErr == nil && result != nil {
+		return result, nil
+	} else if parseErr != nil {
+		return textResult(map[string]interface{}{
+			"error":   parseErr.Error(),
+			"tool":    upstreamTool,
+			"product": "log_search",
+		}, true), nil
 	}
 	return textResult(map[string]interface{}{
-		"error":   errMsg,
+		"error":   "invalid or empty JSON-RPC response from log-search MCP",
 		"tool":    upstreamTool,
 		"product": "log_search",
 	}, true), nil
+}
+
+func (g *gatewayImpl) callAgentsMCP(ctx context.Context, teamID uint, toolName string, args map[string]interface{}) (*ToolCallResult, error) {
+	if res, handled, err := g.tryBYOCMCP(ctx, teamID, entities.ProductManagedAgent, toolName, args); handled {
+		return res, err
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(g.cfg.AgentsURL), "/")
+	if baseURL == "" {
+		return textResult(map[string]interface{}{
+			"error":   "Autonomous Agents upstream URL is not configured",
+			"tool":    toolName,
+			"product": "managed_agent",
+		}, true), nil
+	}
+	rpcReq := JSONRPCRequest{
+		JSONRPC: "2.0",
+		ID:      1,
+		Method:  "tools/call",
+		Params: mustMarshal(ToolCallParams{
+			Name:      toolName,
+			Arguments: args,
+		}),
+	}
+	bodyBytes, _ := json.Marshal(rpcReq)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/mcp", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return textResult(map[string]interface{}{"error": err.Error(), "tool": toolName}, true), nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	apiKey := strings.TrimSpace(g.cfg.MonitoringAPIKey)
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(g.cfg.LogSearchAgentKey)
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	req.Header.Set("X-Opsway-Tenant-ID", fmt.Sprintf("team_%d", teamID))
+
+	resp, err := g.httpClient.Do(req)
+	if err != nil {
+		return textResult(map[string]interface{}{
+			"error":   fmt.Sprintf("agents MCP upstream unreachable: %v", err),
+			"tool":    toolName,
+			"product": "managed_agent",
+		}, true), nil
+	}
+	defer resp.Body.Close()
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode != http.StatusOK {
+		return textResult(map[string]interface{}{
+			"error":   fmt.Sprintf("agents MCP returned HTTP %d", resp.StatusCode),
+			"tool":    toolName,
+			"product": "managed_agent",
+		}, true), nil
+	}
+	result, parseErr := parseMCPToolResponse(respBytes)
+	if parseErr != nil {
+		return textResult(map[string]interface{}{"error": parseErr.Error(), "tool": toolName, "product": "managed_agent"}, true), nil
+	}
+	return result, nil
 }
 
 func parseMCPToolResponse(respBytes []byte) (*ToolCallResult, error) {

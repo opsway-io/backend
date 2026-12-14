@@ -187,10 +187,7 @@ func (h *Handlers) GetRelayConnect(c echo.Context) error {
 		}
 	}
 	if rawToken == "" {
-		rawToken = strings.TrimSpace(c.QueryParam("token"))
-	}
-	if rawToken == "" {
-		return echo.NewHTTPError(http.StatusUnauthorized, "missing relay token")
+		return echo.NewHTTPError(http.StatusUnauthorized, "missing relay token (use Authorization: Bearer or X-Opsway-Relay-Token header)")
 	}
 
 	rec, err := h.DataPlaneService.AuthenticateRelayToken(c.Request().Context(), rawToken)
@@ -326,6 +323,9 @@ func (h *Handlers) ProxyToDataPlane(c hs.AuthenticatedContext) error {
 	}
 
 	for k, vals := range resp.Headers {
+		if isUnsafeProxyResponseHeader(k) {
+			continue
+		}
 		for _, v := range vals {
 			c.Response().Header().Add(k, v)
 		}
@@ -334,5 +334,27 @@ func (h *Handlers) ProxyToDataPlane(c hs.AuthenticatedContext) error {
 	if contentType == "" {
 		contentType = echo.MIMEApplicationJSON
 	}
+	lowerCT := strings.ToLower(contentType)
+	if strings.Contains(lowerCT, "text/html") || strings.Contains(lowerCT, "image/svg+xml") || strings.Contains(lowerCT, "application/xhtml") {
+		contentType = "text/plain; charset=utf-8"
+		c.Response().Header().Set("Content-Type", contentType)
+	}
 	return c.Blob(resp.Status, contentType, resp.Body)
+}
+
+func isUnsafeProxyResponseHeader(name string) bool {
+	k := strings.ToLower(strings.TrimSpace(name))
+	if strings.HasPrefix(k, "access-control-") {
+		return true
+	}
+	switch k {
+	case "set-cookie",
+		"content-security-policy",
+		"content-security-policy-report-only",
+		"x-frame-options",
+		"strict-transport-security",
+		"content-length":
+		return true
+	}
+	return false
 }

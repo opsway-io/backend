@@ -172,11 +172,12 @@ type TeamUsageResponse struct {
 	RangeEnd     time.Time                   `json:"rangeEnd"`
 	BillingCycle BillingCycleInfo            `json:"billingCycle"`
 	Overage      OverageSettings             `json:"overage"`
-	Enforcement  []ProductEnforcementSummary `json:"enforcement"`
-	Products     ProductsUsage               `json:"products"`
-	Platform     PlatformUsage               `json:"platform"`
-	Timeseries   []DailyUsagePoint           `json:"timeseries"`
-	TopConsumers TopConsumers                `json:"topConsumers"`
+	Enforcement    []ProductEnforcementSummary    `json:"enforcement"`
+	Products       ProductsUsage                  `json:"products"`
+	Platform       PlatformUsage                  `json:"platform"`
+	Timeseries     []DailyUsagePoint              `json:"timeseries"`
+	TopConsumers   TopConsumers                   `json:"topConsumers"`
+	UpstreamErrors map[entities.ProductSlug]bool  `json:"upstreamErrors,omitempty"`
 }
 
 type LogSettings struct {
@@ -226,6 +227,7 @@ type UpdateRetentionSettingsInput struct {
 
 type Service interface {
 	SetMonitoringConfig(monitoringURL, internalKey string)
+	SetAgentsConfig(agentsURL, internalKey string)
 	GetTeamUsage(ctx context.Context, teamID uint, from, to time.Time) (*TeamUsageResponse, error)
 	IncrementCounter(ctx context.Context, teamID uint, product entities.ProductSlug, metricKey string, delta int64) error
 	UpdateOverageSettings(ctx context.Context, teamID uint, allowOverage bool, spendCapCents *int) (*OverageSettings, error)
@@ -242,6 +244,8 @@ type serviceImpl struct {
 	monitoringURL         string
 	monitoringInternalKey string
 	monitoringHTTPClient  *http.Client
+	agentsURL             string
+	agentsInternalKey     string
 	logSearchURL          string
 	logSearchAgentKey     string
 	pantomathURL          string
@@ -277,6 +281,64 @@ func (s *serviceImpl) SetMonitoringConfig(monitoringURL, internalKey string) {
 	if s.monitoringHTTPClient == nil {
 		s.monitoringHTTPClient = &http.Client{Timeout: 3 * time.Second}
 	}
+}
+
+func (s *serviceImpl) SetAgentsConfig(agentsURL, internalKey string) {
+	s.agentsURL = strings.TrimRight(strings.TrimSpace(agentsURL), "/")
+	s.agentsInternalKey = strings.TrimSpace(internalKey)
+}
+
+func (s *serviceImpl) fetchAgentsUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
+	if s.agentsURL == "" {
+		return nil, nil
+	}
+	client := s.monitoringHTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 3 * time.Second}
+	}
+	q := url.Values{}
+	q.Set("tenant", fmt.Sprintf("team_%d", teamID))
+	q.Set("from", from.UTC().Format(time.RFC3339))
+	q.Set("to", to.UTC().Format(time.RFC3339))
+	endpoint := fmt.Sprintf("%s/v1/internal/usage?%s", s.agentsURL, q.Encode())
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	internalKey := s.agentsInternalKey
+	if internalKey == "" {
+		internalKey = s.monitoringInternalKey
+	}
+	if internalKey == "" {
+		internalKey = s.logSearchAgentKey
+	}
+	if internalKey != "" {
+		req.Header.Set("Authorization", "Bearer "+internalKey)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.WithError(err).Warn("failed to fetch standalone agents usage, falling back to local/pushed counters")
+		}
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		err = fmt.Errorf("agents /v1/internal/usage returned status %d", resp.StatusCode)
+		if s.logger != nil {
+			s.logger.WithError(err).Warn("standalone agents usage returned non-200")
+		}
+		return nil, err
+	}
+
+	var snap hubsdk.ProductUsageSnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+		return nil, err
+	}
+	return &snap, nil
 }
 
 func (s *serviceImpl) fetchMonitoringUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
@@ -733,7 +795,12 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	var incidentsOpened, notificationsSent, statusPageSubscribers int64
 	var totalProbes int64
 
+	upstreamErrors := make(map[entities.ProductSlug]bool)
+
 	monSnap, monErr := s.fetchMonitoringUsage(ctx, teamID, from, to)
+	if monErr != nil {
+		upstreamErrors[entities.ProductMonitoring] = true
+	}
 	useRemoteMonitoring := monSnap != nil && monErr == nil
 	if useRemoteMonitoring {
 		if v, ok := monSnap.UsedQuotas["monitors"]; ok {
@@ -788,52 +855,114 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 		Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
 		Count(&reportsGenerated)
 
-	// 4. Autonomous Agents & Investigations counts (Postgres)
+	// 4. Autonomous Agents & Investigations counts (pull standalone agents when configured, fallback to local + pushed counters)
 	var managedRuns, byoaRuns, activeTriggerRules, logTriggerRules int64
 	var logTriggeredInv, pantoTriggeredInv int64
 	var remediationsSuggested, remediationsExecuted int64
-
-	s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
-		Where("team_id = ? AND execution_mode = ? AND created_at >= ? AND created_at <= ?",
-			teamID, entities.AgentModeManaged, from, to).
-		Count(&managedRuns)
-	s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
-		Where("team_id = ? AND execution_mode != ? AND created_at >= ? AND created_at <= ?",
-			teamID, entities.AgentModeManaged, from, to).
-		Count(&byoaRuns)
-	s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
-		Where("team_id = ? AND source_product = ? AND created_at >= ? AND created_at <= ?",
-			teamID, "log_search", from, to).
-		Count(&logTriggeredInv)
-	s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
-		Where("team_id = ? AND source_product = ? AND created_at >= ? AND created_at <= ?",
-			teamID, "pantomath", from, to).
-		Count(&pantoTriggeredInv)
 
 	type invAgg struct {
 		TotalTokens int64
 		AvgDuration float64
 	}
 	var agg invAgg
-	s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
-		Select("COALESCE(SUM(tokens_used), 0) AS total_tokens, COALESCE(AVG(duration_ms), 0) AS avg_duration").
-		Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
-		Scan(&agg)
 
-	s.db.WithContext(ctx).Model(&entities.RemediationAction{}).
-		Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
-		Count(&remediationsSuggested)
-	s.db.WithContext(ctx).Model(&entities.RemediationAction{}).
-		Where("team_id = ? AND status IN ? AND created_at >= ? AND created_at <= ?",
-			teamID, []string{"EXECUTED", "VERIFIED"}, from, to).
-		Count(&remediationsExecuted)
+	agentsSnap, agentsErr := s.fetchAgentsUsage(ctx, teamID, from, to)
+	if agentsErr != nil {
+		upstreamErrors[entities.ProductManagedAgent] = true
+	}
+	if agentsSnap != nil && agentsErr == nil {
+		if v, ok := agentsSnap.UsedQuotas["investigations"]; ok {
+			managedRuns = int64(v)
+		}
+		if v, ok := agentsSnap.Stats["managedRuns"]; ok {
+			managedRuns = v
+		}
+		if v, ok := agentsSnap.Stats["byoaRuns"]; ok {
+			byoaRuns = v
+		}
+		if v, ok := agentsSnap.Stats["tokensUsed"]; ok {
+			agg.TotalTokens = v
+		}
+		if v, ok := agentsSnap.Stats["avgDurationMs"]; ok {
+			agg.AvgDuration = float64(v)
+		}
+		if v, ok := agentsSnap.Stats["remediationsSuggested"]; ok {
+			remediationsSuggested = v
+		}
+		if v, ok := agentsSnap.Stats["remediationsExecuted"]; ok {
+			remediationsExecuted = v
+		}
+		if v, ok := agentsSnap.Stats["activeTriggerRules"]; ok {
+			activeTriggerRules = v
+		}
+		if v, ok := agentsSnap.Stats["logTriggerRules"]; ok {
+			logTriggerRules = v
+		}
+		if v, ok := agentsSnap.Stats["logTriggeredInvestigations"]; ok {
+			logTriggeredInv = v
+		}
+		if v, ok := agentsSnap.Stats["pantomathTriggeredInvestigations"]; ok {
+			pantoTriggeredInv = v
+		}
+	} else {
+		s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
+			Where("team_id = ? AND execution_mode = ? AND created_at >= ? AND created_at <= ?",
+				teamID, entities.AgentModeManaged, from, to).
+			Count(&managedRuns)
+		s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
+			Where("team_id = ? AND execution_mode != ? AND created_at >= ? AND created_at <= ?",
+				teamID, entities.AgentModeManaged, from, to).
+			Count(&byoaRuns)
+		s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
+			Where("team_id = ? AND source_product = ? AND created_at >= ? AND created_at <= ?",
+				teamID, "log_search", from, to).
+			Count(&logTriggeredInv)
+		s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
+			Where("team_id = ? AND source_product = ? AND created_at >= ? AND created_at <= ?",
+				teamID, "pantomath", from, to).
+			Count(&pantoTriggeredInv)
 
-	s.db.WithContext(ctx).Model(&entities.AgentTriggerRule{}).
-		Where("team_id = ? AND enabled = ?", teamID, true).
-		Count(&activeTriggerRules)
-	s.db.WithContext(ctx).Model(&entities.AgentTriggerRule{}).
-		Where("team_id = ? AND product = ?", teamID, "log_search").
-		Count(&logTriggerRules)
+		s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
+			Select("COALESCE(SUM(tokens_used), 0) AS total_tokens, COALESCE(AVG(duration_ms), 0) AS avg_duration").
+			Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
+			Scan(&agg)
+
+		s.db.WithContext(ctx).Model(&entities.RemediationAction{}).
+			Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
+			Count(&remediationsSuggested)
+		s.db.WithContext(ctx).Model(&entities.RemediationAction{}).
+			Where("team_id = ? AND status IN ? AND created_at >= ? AND created_at <= ?",
+				teamID, []string{"EXECUTED", "VERIFIED"}, from, to).
+			Count(&remediationsExecuted)
+
+		s.db.WithContext(ctx).Model(&entities.AgentTriggerRule{}).
+			Where("team_id = ? AND enabled = ?", teamID, true).
+			Count(&activeTriggerRules)
+		s.db.WithContext(ctx).Model(&entities.AgentTriggerRule{}).
+			Where("team_id = ? AND product = ?", teamID, "log_search").
+			Count(&logTriggerRules)
+
+		// Fold pushed usage_daily_counters (from POST /v1/internal/usage/ingest) when standalone pull was unavailable.
+		fromD := from.UTC().Format("2006-01-02")
+		toD := to.UTC().Format("2006-01-02")
+		var pushedRuns, pushedTokens int64
+		s.db.WithContext(ctx).Model(&entities.UsageDailyCounter{}).
+			Select("COALESCE(SUM(count), 0)").
+			Where("team_id = ? AND product = ? AND metric_key IN ? AND date >= ? AND date <= ?",
+				teamID, entities.ProductManagedAgent, []string{"investigations", "runs", "agent_runs"}, fromD, toD).
+			Scan(&pushedRuns)
+		s.db.WithContext(ctx).Model(&entities.UsageDailyCounter{}).
+			Select("COALESCE(SUM(count), 0)").
+			Where("team_id = ? AND product = ? AND metric_key = ? AND date >= ? AND date <= ?",
+				teamID, entities.ProductManagedAgent, "tokens_used", fromD, toD).
+			Scan(&pushedTokens)
+		if pushedRuns > managedRuns {
+			managedRuns = pushedRuns
+		}
+		if pushedTokens > agg.TotalTokens {
+			agg.TotalTokens = pushedTokens
+		}
+	}
 
 	// 5. Service catalog metrics for Log-Search & Pantomath
 	var catalogItems []entities.ServiceCatalogItem
@@ -1051,6 +1180,8 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 				pt.LogEvents = d.Events
 			}
 		}
+	} else if s.logSearchURL != "" {
+		upstreamErrors[entities.ProductLogSearch] = true
 	}
 
 	// 7f. Live Pantomath usage (indexed products, repos, vector chunks, graph edges) + downgrade lifecycle
@@ -1074,6 +1205,8 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 				Status:       "active",
 			})
 		}
+	} else if s.pantomathURL != "" {
+		upstreamErrors[entities.ProductPantomath] = true
 	}
 	if len(discoveredPantoNames) > 0 {
 		gHelper := &Guard{db: s.db, usageSvc: s, httpClient: s.httpClient, logger: s.logger}
@@ -1364,6 +1497,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 			AgentTriggers:     topTriggers,
 			Services:          topServices,
 		},
+		UpstreamErrors: upstreamErrors,
 	}
 
 	return resp, nil

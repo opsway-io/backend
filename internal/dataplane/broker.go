@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/opsway-io/backend/internal/entities"
+	"github.com/redis/go-redis/v9"
 	"github.com/sirupsen/logrus"
 )
 
@@ -26,7 +29,45 @@ const (
 	defaultPingInterval    = 25 * time.Second
 	defaultRequestTimeout  = 45 * time.Second
 	maxWebSocketFrameBytes = 32 * 1024 * 1024 // 32 MiB
+	redisOwnerTTL          = 90 * time.Second
+	redisDisconnectChannel = "relay:disconnect"
 )
+
+type redisSessionMeta struct {
+	PodID           string    `json:"podId"`
+	SessionID       string    `json:"sessionId"`
+	AgentVersion    string    `json:"agentVersion,omitempty"`
+	UpstreamURL     string    `json:"upstreamUrl,omitempty"`
+	Region          string    `json:"region,omitempty"`
+	ConnectedAt     time.Time `json:"connectedAt"`
+	LastHeartbeatAt time.Time `json:"lastHeartbeatAt"`
+}
+
+type redisRPCRequest struct {
+	ReplyChannel string               `json:"replyChannel"`
+	TeamID       uint                 `json:"teamId"`
+	Product      entities.ProductSlug `json:"product"`
+	Frame        *HTTPRequestFrame    `json:"frame"`
+}
+
+type redisRPCResponse struct {
+	Frame *HTTPResponseFrame `json:"frame,omitempty"`
+	Error string             `json:"error,omitempty"`
+}
+
+type redisDisconnectMsg struct {
+	TeamID      uint                 `json:"teamId"`
+	Product     entities.ProductSlug `json:"product"`
+	ExceptPodID string               `json:"exceptPodId,omitempty"`
+}
+
+func redisOwnerKey(teamID uint, product entities.ProductSlug) string {
+	return fmt.Sprintf("relay:owner:%d:%s", teamID, product)
+}
+
+func redisRPCChannel(podID string) string {
+	return "relay:rpc:" + podID
+}
 
 type SessionKey struct {
 	TeamID  uint
@@ -104,8 +145,11 @@ func (s *tunnelSession) shutdown() {
 }
 
 // Broker maintains live outbound WebSocket reverse-tunnel sessions keyed by (teamID, product).
+// When Redis is attached via SetRedis, sessions are discoverable and routable across multiple Hub replicas.
 type Broker struct {
 	mu          sync.RWMutex
+	podID       string
+	rdb         *redis.Client
 	sessions    map[SessionKey]*tunnelSession
 	logger      *logrus.Entry
 	onStateHook func(key SessionKey, info SessionInfo, connected bool)
@@ -115,10 +159,177 @@ func NewBroker(logger *logrus.Entry) *Broker {
 	if logger == nil {
 		logger = logrus.NewEntry(logrus.New())
 	}
+	host, _ := os.Hostname()
+	if strings.TrimSpace(host) == "" {
+		host = "hub"
+	}
 	return &Broker{
+		podID:    fmt.Sprintf("%s-%s", host, uuid.NewString()[:8]),
 		sessions: make(map[SessionKey]*tunnelSession),
 		logger:   logger.WithField("component", "dataplane_broker"),
 	}
+}
+
+// SetRedis enables multi-replica tunnel ownership tracking, cross-pod HTTP RPC forwarding,
+// and cluster-wide disconnect broadcasts.
+func (b *Broker) SetRedis(ctx context.Context, rdb *redis.Client) {
+	if rdb == nil {
+		return
+	}
+	b.mu.Lock()
+	b.rdb = rdb
+	podID := b.podID
+	b.mu.Unlock()
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go b.runRedisSubscriber(ctx, rdb, podID)
+}
+
+func (b *Broker) runRedisSubscriber(ctx context.Context, rdb *redis.Client, podID string) {
+	rpcChan := redisRPCChannel(podID)
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		ps := rdb.Subscribe(ctx, rpcChan, redisDisconnectChannel)
+		ch := ps.Channel()
+		for {
+			select {
+			case <-ctx.Done():
+				_ = ps.Close()
+				return
+			case msg, ok := <-ch:
+				if !ok {
+					_ = ps.Close()
+					goto reconnect
+				}
+				switch msg.Channel {
+				case redisDisconnectChannel:
+					var dm redisDisconnectMsg
+					if err := json.Unmarshal([]byte(msg.Payload), &dm); err == nil {
+						if dm.ExceptPodID == "" || dm.ExceptPodID != podID {
+							b.disconnectLocal(dm.TeamID, dm.Product)
+						}
+					}
+				case rpcChan:
+					var req redisRPCRequest
+					if err := json.Unmarshal([]byte(msg.Payload), &req); err == nil && req.ReplyChannel != "" && req.Frame != nil {
+						go b.handleRemoteRPC(ctx, rdb, req)
+					}
+				}
+			}
+		}
+	reconnect:
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func (b *Broker) handleRemoteRPC(ctx context.Context, rdb *redis.Client, req redisRPCRequest) {
+	timeout := defaultRequestTimeout
+	if req.Frame.TimeoutMs > 0 {
+		timeout = time.Duration(req.Frame.TimeoutMs) * time.Millisecond
+	}
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	resp, err := b.roundTripLocal(callCtx, req.TeamID, req.Product, req.Frame)
+	out := redisRPCResponse{Frame: resp}
+	if err != nil {
+		out.Error = err.Error()
+	}
+	raw, _ := json.Marshal(out)
+	_ = rdb.Publish(context.Background(), req.ReplyChannel, string(raw)).Err()
+}
+
+func (b *Broker) publishOwnerMeta(key SessionKey, sess *tunnelSession) {
+	b.mu.RLock()
+	rdb := b.rdb
+	podID := b.podID
+	b.mu.RUnlock()
+	if rdb == nil {
+		return
+	}
+	info := sess.info()
+	meta := redisSessionMeta{
+		PodID:           podID,
+		SessionID:       sess.id,
+		AgentVersion:    info.AgentVersion,
+		UpstreamURL:     info.UpstreamURL,
+		Region:          info.Region,
+		ConnectedAt:     info.ConnectedAt,
+		LastHeartbeatAt: info.LastHeartbeatAt,
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = rdb.Set(ctx, redisOwnerKey(key.TeamID, key.Product), string(raw), redisOwnerTTL).Err()
+}
+
+func (b *Broker) readOwnerMeta(key SessionKey) (*redisSessionMeta, bool) {
+	b.mu.RLock()
+	rdb := b.rdb
+	b.mu.RUnlock()
+	if rdb == nil {
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	raw, err := rdb.Get(ctx, redisOwnerKey(key.TeamID, key.Product)).Result()
+	if err != nil || raw == "" {
+		return nil, false
+	}
+	var meta redisSessionMeta
+	if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+		return nil, false
+	}
+	return &meta, true
+}
+
+func (b *Broker) clearOwnerMetaIfOwned(key SessionKey, sessionID string) bool {
+	b.mu.RLock()
+	rdb := b.rdb
+	b.mu.RUnlock()
+	if rdb == nil {
+		return true
+	}
+	meta, ok := b.readOwnerMeta(key)
+	if !ok {
+		return true
+	}
+	if meta.SessionID != sessionID {
+		// Another replica already owns a newer tunnel for this (team, product).
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = rdb.Del(ctx, redisOwnerKey(key.TeamID, key.Product)).Err()
+	return true
+}
+
+func (b *Broker) broadcastDisconnect(teamID uint, product entities.ProductSlug, exceptPodID string) {
+	b.mu.RLock()
+	rdb := b.rdb
+	b.mu.RUnlock()
+	if rdb == nil {
+		return
+	}
+	raw, _ := json.Marshal(redisDisconnectMsg{
+		TeamID:      teamID,
+		Product:     product,
+		ExceptPodID: exceptPodID,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = rdb.Publish(ctx, redisDisconnectChannel, string(raw)).Err()
 }
 
 func (b *Broker) SetStateHook(hook func(key SessionKey, info SessionInfo, connected bool)) {
@@ -151,6 +362,7 @@ func (b *Broker) ServeSession(teamID uint, product entities.ProductSlug, conn *w
 		sess.metaMu.Lock()
 		sess.lastHeartbeatAt = time.Now().UTC()
 		sess.metaMu.Unlock()
+		b.publishOwnerMeta(key, sess)
 		return nil
 	})
 
@@ -160,7 +372,11 @@ func (b *Broker) ServeSession(teamID uint, product entities.ProductSlug, conn *w
 	}
 	b.sessions[key] = sess
 	hook := b.onStateHook
+	podID := b.podID
 	b.mu.Unlock()
+
+	b.publishOwnerMeta(key, sess)
+	b.broadcastDisconnect(teamID, product, podID)
 
 	if hook != nil {
 		hook(key, sess.info(), true)
@@ -199,7 +415,8 @@ func (b *Broker) ServeSession(teamID uint, product entities.ProductSlug, conn *w
 		hook := b.onStateHook
 		b.mu.Unlock()
 
-		if hook != nil {
+		stillOwner := b.clearOwnerMetaIfOwned(key, sess.id)
+		if hook != nil && stillOwner {
 			info := sess.info()
 			info.Connected = false
 			hook(key, info, false)
@@ -275,8 +492,23 @@ func (b *Broker) ServeSession(teamID uint, product entities.ProductSlug, conn *w
 	}
 }
 
-// Disconnect forcefully terminates an active tunnel session (e.g. on token rotation or delete).
+// Disconnect forcefully terminates an active tunnel session across all Hub replicas
+// (e.g. on token rotation, delete, or switch to managed_saas).
 func (b *Broker) Disconnect(teamID uint, product entities.ProductSlug) {
+	b.disconnectLocal(teamID, product)
+	b.mu.RLock()
+	rdb := b.rdb
+	podID := b.podID
+	b.mu.RUnlock()
+	if rdb != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = rdb.Del(ctx, redisOwnerKey(teamID, product)).Err()
+		cancel()
+		b.broadcastDisconnect(teamID, product, podID)
+	}
+}
+
+func (b *Broker) disconnectLocal(teamID uint, product entities.ProductSlug) {
 	key := SessionKey{TeamID: teamID, Product: product}
 	b.mu.Lock()
 	sess, ok := b.sessions[key]
@@ -289,23 +521,123 @@ func (b *Broker) Disconnect(teamID uint, product entities.ProductSlug) {
 	}
 }
 
-// GetSessionInfo returns live connection status for a (teamID, product) tunnel.
+// GetSessionInfo returns live connection status for a (teamID, product) tunnel across replicas.
 func (b *Broker) GetSessionInfo(teamID uint, product entities.ProductSlug) SessionInfo {
 	key := SessionKey{TeamID: teamID, Product: product}
 	b.mu.RLock()
 	sess, ok := b.sessions[key]
 	b.mu.RUnlock()
-	if !ok {
-		return SessionInfo{Connected: false}
+	if ok {
+		return sess.info()
 	}
-	return sess.info()
+	if meta, ok := b.readOwnerMeta(key); ok {
+		return SessionInfo{
+			Connected:       true,
+			AgentVersion:    meta.AgentVersion,
+			UpstreamURL:     meta.UpstreamURL,
+			Region:          meta.Region,
+			ConnectedAt:     meta.ConnectedAt,
+			LastHeartbeatAt: meta.LastHeartbeatAt,
+		}
+	}
+	return SessionInfo{Connected: false}
 }
 
-// RoundTrip sends an HTTP request frame through the active reverse tunnel and awaits its response.
+// RoundTrip sends an HTTP request frame through the active reverse tunnel (local or remote replica)
+// and awaits its response.
 func (b *Broker) RoundTrip(ctx context.Context, teamID uint, product entities.ProductSlug, req *HTTPRequestFrame) (*HTTPResponseFrame, error) {
 	if req == nil {
 		return nil, fmt.Errorf("nil request frame")
 	}
+	if req.ID == "" {
+		req.ID = uuid.NewString()
+	}
+	if req.TimeoutMs <= 0 {
+		timeout := defaultRequestTimeout
+		if deadline, ok := ctx.Deadline(); ok {
+			if rem := time.Until(deadline); rem > 0 {
+				timeout = rem
+			}
+		}
+		req.TimeoutMs = timeout.Milliseconds()
+	}
+
+	resp, err := b.roundTripLocal(ctx, teamID, product, req)
+	if !errors.Is(err, ErrTunnelNotConnected) {
+		return resp, err
+	}
+
+	// Cross-replica RPC via Redis Pub/Sub if another Hub pod owns the tunnel.
+	b.mu.RLock()
+	rdb := b.rdb
+	podID := b.podID
+	b.mu.RUnlock()
+	if rdb == nil {
+		return nil, ErrTunnelNotConnected
+	}
+
+	meta, ok := b.readOwnerMeta(SessionKey{TeamID: teamID, Product: product})
+	if !ok || meta.PodID == "" || meta.PodID == podID {
+		return nil, ErrTunnelNotConnected
+	}
+
+	replyChan := "relay:resp:" + req.ID
+	ps := rdb.Subscribe(ctx, replyChan)
+	defer ps.Close()
+	if _, err := ps.Receive(ctx); err != nil {
+		return nil, fmt.Errorf("failed subscribing to BYOC RPC reply channel: %w", err)
+	}
+
+	rpcPayload, err := json.Marshal(redisRPCRequest{
+		ReplyChannel: replyChan,
+		TeamID:       teamID,
+		Product:      product,
+		Frame:        req,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := rdb.Publish(ctx, redisRPCChannel(meta.PodID), string(rpcPayload)).Err(); err != nil {
+		return nil, fmt.Errorf("failed forwarding BYOC request to owning replica: %w", err)
+	}
+
+	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = defaultRequestTimeout
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case msg, ok := <-ps.Channel():
+		if !ok || msg == nil {
+			return nil, ErrTunnelClosed
+		}
+		var rpcResp redisRPCResponse
+		if err := json.Unmarshal([]byte(msg.Payload), &rpcResp); err != nil {
+			return nil, fmt.Errorf("invalid BYOC RPC response: %w", err)
+		}
+		if rpcResp.Error != "" {
+			switch rpcResp.Error {
+			case ErrTunnelNotConnected.Error():
+				return nil, ErrTunnelNotConnected
+			case ErrTunnelClosed.Error():
+				return nil, ErrTunnelClosed
+			case ErrTunnelTimeout.Error():
+				return nil, ErrTunnelTimeout
+			default:
+				return nil, errors.New(rpcResp.Error)
+			}
+		}
+		return rpcResp.Frame, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, ErrTunnelTimeout
+	}
+}
+
+func (b *Broker) roundTripLocal(ctx context.Context, teamID uint, product entities.ProductSlug, req *HTTPRequestFrame) (*HTTPResponseFrame, error) {
 	key := SessionKey{TeamID: teamID, Product: product}
 	b.mu.RLock()
 	sess, ok := b.sessions[key]
@@ -314,9 +646,6 @@ func (b *Broker) RoundTrip(ctx context.Context, teamID uint, product entities.Pr
 		return nil, ErrTunnelNotConnected
 	}
 
-	if req.ID == "" {
-		req.ID = uuid.NewString()
-	}
 	timeout := defaultRequestTimeout
 	if req.TimeoutMs > 0 {
 		timeout = time.Duration(req.TimeoutMs) * time.Millisecond

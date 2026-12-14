@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -30,9 +31,17 @@ type jwkEntry struct {
 }
 
 type JWKSVerifier struct {
-	jwksURL    string
-	httpClient *http.Client
-	ttl        time.Duration
+	jwksURL          string
+	httpClient       *http.Client
+	ttl              time.Duration
+	refreshCooldown  time.Duration
+	expectedIssuer   string
+	expectedAudience string
+
+	// refreshMu serializes and coalesces concurrent JWKS fetches (singleflight-like)
+	// and enforces refreshCooldown against unknown-kid DoS amplification.
+	refreshMu          sync.Mutex
+	lastRefreshAttempt time.Time
 
 	mu        sync.RWMutex
 	keys      map[string]*rsa.PublicKey
@@ -41,11 +50,26 @@ type JWKSVerifier struct {
 
 func NewJWKSVerifier(jwksURL string) *JWKSVerifier {
 	return &JWKSVerifier{
-		jwksURL:    strings.TrimSpace(jwksURL),
-		httpClient: &http.Client{Timeout: 5 * time.Second},
-		ttl:        5 * time.Minute,
-		keys:       map[string]*rsa.PublicKey{},
+		jwksURL:          strings.TrimSpace(jwksURL),
+		httpClient:       &http.Client{Timeout: 5 * time.Second},
+		ttl:              5 * time.Minute,
+		refreshCooldown:  15 * time.Second,
+		expectedIssuer:   strings.TrimSpace(os.Getenv("OPSWAY_JWT_ISSUER")),
+		expectedAudience: strings.TrimSpace(os.Getenv("OPSWAY_JWT_AUDIENCE")),
+		keys:             map[string]*rsa.PublicKey{},
 	}
+}
+
+func (v *JWKSVerifier) SetExpectedIssuer(iss string) {
+	v.mu.Lock()
+	v.expectedIssuer = strings.TrimSpace(iss)
+	v.mu.Unlock()
+}
+
+func (v *JWKSVerifier) SetExpectedAudience(aud string) {
+	v.mu.Lock()
+	v.expectedAudience = strings.TrimSpace(aud)
+	v.mu.Unlock()
 }
 
 func (v *JWKSVerifier) Refresh(ctx context.Context) error {
@@ -102,17 +126,19 @@ func (v *JWKSVerifier) Refresh(ctx context.Context) error {
 		return errors.New("hubsdk: no valid RSA keys in JWKS")
 	}
 
+	now := time.Now()
 	v.mu.Lock()
 	v.keys = parsed
-	v.fetchedAt = time.Now()
+	v.fetchedAt = now
 	v.mu.Unlock()
 	return nil
 }
 
-func (v *JWKSVerifier) getPublicKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {
+func (v *JWKSVerifier) lookupCachedKey(kid string) (key *rsa.PublicKey, expired bool, hasKeys bool) {
 	v.mu.RLock()
-	expired := time.Since(v.fetchedAt) > v.ttl || len(v.keys) == 0
-	var key *rsa.PublicKey
+	defer v.mu.RUnlock()
+	hasKeys = len(v.keys) > 0
+	expired = !hasKeys || time.Since(v.fetchedAt) > v.ttl
 	if !expired {
 		if kid != "" {
 			key = v.keys[kid]
@@ -123,12 +149,38 @@ func (v *JWKSVerifier) getPublicKey(ctx context.Context, kid string) (*rsa.Publi
 			}
 		}
 	}
-	v.mu.RUnlock()
+	return key, expired, hasKeys
+}
 
-	if key != nil {
+func (v *JWKSVerifier) getPublicKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {
+	if key, _, _ := v.lookupCachedKey(kid); key != nil {
 		return key, nil
 	}
-	if err := v.Refresh(ctx); err != nil {
+
+	// Coalesce concurrent refreshes and rate-limit unknown-kid JWKS fetches to prevent DoS amplification.
+	v.refreshMu.Lock()
+	if key, _, _ := v.lookupCachedKey(kid); key != nil {
+		v.refreshMu.Unlock()
+		return key, nil
+	}
+
+	_, expired, hasKeys := v.lookupCachedKey(kid)
+	cooldown := v.refreshCooldown
+	if cooldown <= 0 {
+		cooldown = 15 * time.Second
+	}
+	if hasKeys && !expired && time.Since(v.lastRefreshAttempt) < cooldown {
+		v.refreshMu.Unlock()
+		if kid != "" {
+			return nil, fmt.Errorf("hubsdk: unknown kid %q", kid)
+		}
+		return nil, errors.New("hubsdk: no RSA keys available")
+	}
+
+	v.lastRefreshAttempt = time.Now()
+	err := v.Refresh(ctx)
+	v.refreshMu.Unlock()
+	if err != nil {
 		return nil, err
 	}
 
@@ -147,6 +199,19 @@ func (v *JWKSVerifier) getPublicKey(ctx context.Context, kid string) (*rsa.Publi
 }
 
 func (v *JWKSVerifier) Verify(ctx context.Context, tokenStr string) (*ProductSessionClaims, error) {
+	v.mu.RLock()
+	iss := v.expectedIssuer
+	aud := v.expectedAudience
+	v.mu.RUnlock()
+
+	var opts []jwt.ParserOption
+	if iss != "" {
+		opts = append(opts, jwt.WithIssuer(iss))
+	}
+	if aud != "" {
+		opts = append(opts, jwt.WithAudience(aud))
+	}
+
 	claims := &ProductSessionClaims{}
 	tok, err := jwt.ParseWithClaims(tokenStr, claims, func(token *jwt.Token) (interface{}, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodRSA); !ok {
@@ -154,7 +219,7 @@ func (v *JWKSVerifier) Verify(ctx context.Context, tokenStr string) (*ProductSes
 		}
 		kid, _ := token.Header["kid"].(string)
 		return v.getPublicKey(ctx, kid)
-	})
+	}, opts...)
 	if err != nil {
 		return nil, err
 	}

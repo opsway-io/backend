@@ -12,8 +12,11 @@ import (
 
 	"github.com/opsway-io/backend/internal/billing"
 	"github.com/opsway-io/backend/internal/entities"
+	"github.com/opsway-io/backend/internal/hubcontrol"
 	"github.com/opsway-io/backend/internal/investigation"
+	"github.com/opsway-io/backend/internal/netutil"
 	"github.com/opsway-io/backend/internal/notification/email"
+	"github.com/redis/go-redis/v9"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -186,10 +189,12 @@ func (t quotaAlertTemplate) HTML() string      { return t.html }
 // Guard periodically evaluates team usage, updates QuotaNotificationState, and sends
 // deduplicated Email + Team Webhook alerts when thresholds are crossed.
 type Guard struct {
-	db          *gorm.DB
-	usageSvc    Service
-	billingSvc  billing.Service
-	emailSender email.Sender
+	db               *gorm.DB
+	rdb              *redis.Client
+	usageSvc         Service
+	billingSvc       billing.Service
+	emailSender      email.Sender
+	lifecyclePub     hubcontrol.LifecyclePublisher
 	appDomain        string
 	httpClient       *http.Client
 	investigationSvc investigation.Service
@@ -198,6 +203,14 @@ type Guard struct {
 
 func (g *Guard) SetInvestigationService(invSvc investigation.Service) {
 	g.investigationSvc = invSvc
+}
+
+func (g *Guard) SetRedis(rdb *redis.Client) {
+	g.rdb = rdb
+}
+
+func (g *Guard) SetLifecyclePublisher(pub hubcontrol.LifecyclePublisher) {
+	g.lifecyclePub = pub
 }
 
 func NewGuard(
@@ -217,26 +230,32 @@ func NewGuard(
 		billingSvc:  billingSvc,
 		emailSender: emailSender,
 		appDomain:   strings.TrimRight(appDomain, "/"),
-		httpClient:  &http.Client{Timeout: 5 * time.Second},
+		httpClient:  netutil.NewSSRFSafeClient(5 * time.Second),
 		logger:      logger,
 	}
 }
 
 func (g *Guard) Start(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Minute)
+	runLocked := func() {
+		if !hubcontrol.TryAcquireIntervalLock(ctx, g.rdb, "hub:lock:usage_guard", 4*time.Minute) {
+			return
+		}
+		g.EvaluateAllTeams(ctx)
+	}
 	go func() {
 		defer ticker.Stop()
 		// Initial delayed pass 30s after boot so services finish warming up.
 		select {
 		case <-time.After(30 * time.Second):
-			g.EvaluateAllTeams(ctx)
+			runLocked()
 		case <-ctx.Done():
 			return
 		}
 		for {
 			select {
 			case <-ticker.C:
-				g.EvaluateAllTeams(ctx)
+				runLocked()
 			case <-ctx.Done():
 				return
 			}
@@ -328,6 +347,26 @@ func (g *Guard) EvaluateTeam(ctx context.Context, teamID uint) ([]ProductEnforce
 		if hasExisting {
 			prevGraceStart = existing.GraceStartedAt
 			prevState = existing.State
+		}
+
+		// If this product's upstream usage endpoint was unreachable during this sweep,
+		// preserve any active GRACE/THROTTLED/OVERAGE state instead of falsely resetting
+		// the team back to NORMAL and firing a bogus recovery alert.
+		if usageResp.UpstreamErrors != nil && usageResp.UpstreamErrors[t.product] &&
+			hasExisting &&
+			(prevState == entities.QuotaStateGrace || prevState == entities.QuotaStateThrottled || prevState == entities.QuotaStateOverageBilling) {
+			summaries = append(summaries, ProductEnforcementSummary{
+				Product:               t.product,
+				QuotaKey:              t.quota.Key,
+				State:                 existing.State,
+				Used:                  existing.UsedValue,
+				Limit:                 existing.LimitValue,
+				Percent:               t.quota.Percent,
+				GraceExpiresAt:        existing.GraceExpiresAt,
+				EstimatedOverageCents: existing.EstimatedOverageCents,
+				BehaviorSummary:       DescribeEnforcementBehavior(t.product, existing.State),
+			})
+			continue
 		}
 
 		nextState, graceStart, graceEnd, overageCents := ComputeEnforcementTransition(
@@ -595,8 +634,8 @@ func (g *Guard) dispatchUnifiedNotification(
 	topHint string,
 ) {
 	behavior := DescribeEnforcementBehavior(product, state)
-	usageURL := fmt.Sprintf("%s/settings/usage", g.appDomain)
-	billingURL := fmt.Sprintf("%s/settings/billing", g.appDomain)
+	usageURL := fmt.Sprintf("%s/billing", g.appDomain)
+	billingURL := fmt.Sprintf("%s/billing", g.appDomain)
 
 	var title string
 	switch state {

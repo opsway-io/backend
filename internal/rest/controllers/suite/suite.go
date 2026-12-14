@@ -373,22 +373,17 @@ func (h *Handlers) GetServiceCatalogResources(c hs.AuthenticatedContext) error {
 			"resources":  []interface{}{},
 		})
 	}
-	monResources, err := h.CatalogService.DiscoverMonitoringResources(c.Request().Context(), req.TeamID)
-	if err != nil {
-		c.Log.WithError(err).Warn("failed to discover monitoring catalog resources")
-		monResources = nil
-	}
-	if monResources == nil {
-		return c.JSON(http.StatusOK, map[string]interface{}{
-			"teamId":     req.TeamID,
-			"monitoring": []interface{}{},
-			"resources":  []interface{}{},
-		})
+	allResources := h.CatalogService.DiscoverAllProductResources(c.Request().Context(), req.TeamID)
+	monResources := make([]interface{}, 0)
+	for _, r := range allResources {
+		if r.Product == string(entities.ProductMonitoring) {
+			monResources = append(monResources, r)
+		}
 	}
 	return c.JSON(http.StatusOK, map[string]interface{}{
 		"teamId":     req.TeamID,
 		"monitoring": monResources,
-		"resources":  monResources,
+		"resources":  allResources,
 	})
 }
 

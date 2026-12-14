@@ -117,6 +117,13 @@ func NewServer(
 				if strings.EqualFold(c.Request().Header.Get("Upgrade"), "websocket") {
 					return true
 				}
+				if strings.Contains(strings.ToLower(c.Request().Header.Get("Accept")), "text/event-stream") {
+					return true
+				}
+				path := c.Request().URL.Path
+				if strings.Contains(path, "/data-planes/") || strings.HasSuffix(path, "/mcp") {
+					return true
+				}
 				return middleware.DefaultGzipConfig.Skipper(c)
 			},
 		}),

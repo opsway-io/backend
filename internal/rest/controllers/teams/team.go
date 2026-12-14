@@ -326,6 +326,12 @@ func (h *Handlers) DeleteTeam(c hs.AuthenticatedContext) error {
 		return echo.ErrInternalServerError
 	}
 
+	if h.DataPlaneCleaner != nil {
+		if dpErr := h.DataPlaneCleaner.DeleteAllForTeam(c.Request().Context(), req.TeamID); dpErr != nil {
+			c.Log.WithError(dpErr).Warn("failed to clean up BYOC data planes on team delete")
+		}
+	}
+
 	if h.LifecyclePublisher != nil {
 		if pubErr := h.LifecyclePublisher.PublishTeamDeleted(c.Request().Context(), req.TeamID); pubErr != nil {
 			c.Log.WithError(pubErr).Warn("failed to publish hub.team.deleted lifecycle event")

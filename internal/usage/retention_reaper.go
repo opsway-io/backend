@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/opsway-io/backend/internal/entities"
+	"github.com/opsway-io/backend/internal/hubcontrol"
+	"github.com/redis/go-redis/v9"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 )
@@ -13,11 +15,28 @@ import (
 // completed Autonomous Agent investigations according to each team's effective
 // plan-capped retention policy.
 func StartRetentionReaper(ctx context.Context, pgDB *gorm.DB, chDB *gorm.DB, logger *logrus.Entry, interval time.Duration) {
+	StartRetentionReaperWithLock(ctx, pgDB, chDB, nil, logger, interval)
+}
+
+// StartRetentionReaperWithLock coordinates the periodic retention sweep across multiple
+// replicas using a Redis SetNX interval lock when rdb is provided.
+func StartRetentionReaperWithLock(ctx context.Context, pgDB *gorm.DB, chDB *gorm.DB, rdb *redis.Client, logger *logrus.Entry, interval time.Duration) {
 	if pgDB == nil {
 		return
 	}
 	if interval < time.Minute {
 		interval = time.Hour
+	}
+	lockTTL := interval - 30*time.Second
+	if lockTTL < 30*time.Second {
+		lockTTL = 30 * time.Second
+	}
+
+	runOnce := func() {
+		if !hubcontrol.TryAcquireIntervalLock(ctx, rdb, "hub:lock:retention_reaper", lockTTL) {
+			return
+		}
+		ReapExpiredDataOnce(ctx, pgDB, chDB, logger)
 	}
 
 	go func() {
@@ -28,7 +47,7 @@ func StartRetentionReaper(ctx context.Context, pgDB *gorm.DB, chDB *gorm.DB, log
 		case <-time.After(2 * time.Minute):
 		}
 
-		ReapExpiredDataOnce(ctx, pgDB, chDB, logger)
+		runOnce()
 
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -37,7 +56,7 @@ func StartRetentionReaper(ctx context.Context, pgDB *gorm.DB, chDB *gorm.DB, log
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				ReapExpiredDataOnce(ctx, pgDB, chDB, logger)
+				runOnce()
 			}
 		}
 	}()

@@ -1,11 +1,14 @@
 package suite
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/entities"
@@ -263,9 +266,60 @@ func (h *Handlers) checkInternalAuth(c echo.Context) bool {
 	return h.requireInternalControlAuth(c)
 }
 
+func (h *Handlers) agentsHTTPClient() *http.Client {
+	if h.httpClient != nil {
+		return h.httpClient
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+// proxyToAgents forwards an internal control-plane request to the standalone Autonomous Agents
+// service, preserving method, query, body, and tenant header and authenticating with the
+// internal key. Returns handled=false when no AgentsURL is configured.
+func (h *Handlers) proxyToAgents(c echo.Context, method, path string, body []byte) (bool, error) {
+	base := strings.TrimRight(strings.TrimSpace(h.AgentsURL), "/")
+	if base == "" {
+		return false, nil
+	}
+	target := base + path
+	if raw := c.Request().URL.RawQuery; raw != "" {
+		target += "?" + raw
+	}
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(c.Request().Context(), method, target, reader)
+	if err != nil {
+		return true, echo.ErrInternalServerError
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(h.InternalAgentKey))
+	if tenant := c.Request().Header.Get("X-Opsway-Tenant-ID"); tenant != "" {
+		req.Header.Set("X-Opsway-Tenant-ID", tenant)
+	}
+	resp, err := h.agentsHTTPClient().Do(req)
+	if err != nil {
+		if h.Logger != nil {
+			h.Logger.WithError(err).WithField("path", path).Warn("failed proxying to standalone agents service")
+		}
+		return true, echo.NewHTTPError(http.StatusBadGateway, "autonomous agents service unavailable")
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	ct := resp.Header.Get("Content-Type")
+	if ct == "" {
+		ct = "application/json"
+	}
+	return true, c.Blob(resp.StatusCode, ct, respBody)
+}
+
 func (h *Handlers) GetInternalAgentTriggers(c echo.Context) error {
 	if !h.checkInternalAuth(c) {
 		return echo.ErrUnauthorized
+	}
+	if handled, err := h.proxyToAgents(c, http.MethodGet, "/v1/internal/triggers", nil); handled {
+		return err
 	}
 	product := entities.ProductSlug(strings.TrimSpace(c.QueryParam("product")))
 	rules, err := h.InvestigationService.ListActiveTriggerRulesByProduct(c.Request().Context(), product)
@@ -281,12 +335,19 @@ func (h *Handlers) PostInternalAgentEvent(c echo.Context) error {
 	if !h.checkInternalAuth(c) {
 		return echo.ErrUnauthorized
 	}
+	rawBody, err := io.ReadAll(io.LimitReader(c.Request().Body, 1<<20))
+	if err != nil {
+		return echo.ErrBadRequest
+	}
 	var payload investigation.AgentEventRequest
-	if err := json.NewDecoder(c.Request().Body).Decode(&payload); err != nil {
+	if err := json.Unmarshal(rawBody, &payload); err != nil {
 		return echo.ErrBadRequest
 	}
 	if payload.TeamID == 0 || payload.Product == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "teamId and product are required")
+	}
+	if handled, perr := h.proxyToAgents(c, http.MethodPost, "/v1/internal/events", rawBody); handled {
+		return perr
 	}
 
 	inv, err := h.InvestigationService.TriggerFromEvent(c.Request().Context(), payload)

@@ -1,6 +1,8 @@
 package teams
 
 import (
+	"context"
+
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/authentication"
 	"github.com/opsway-io/backend/internal/billing"
@@ -13,6 +15,10 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+type DataPlaneCleaner interface {
+	DeleteAllForTeam(ctx context.Context, teamID uint) error
+}
+
 type Handlers struct {
 	AuthenticationService authentication.Service
 	TeamService           team.Service
@@ -20,6 +26,7 @@ type Handlers struct {
 	BillingService        billing.Service
 	EscalationService     escalation.Service
 	LifecyclePublisher    hubcontrol.LifecyclePublisher
+	DataPlaneCleaner      DataPlaneCleaner
 }
 
 func Register(
@@ -29,6 +36,19 @@ func Register(
 	userService user.Service,
 	billingService billing.Service,
 	escalationService escalation.Service,
+	lifecyclePublisher ...hubcontrol.LifecyclePublisher,
+) *echo.Group {
+	return RegisterWithOptions(e, logger, teamService, userService, billingService, escalationService, nil, lifecyclePublisher...)
+}
+
+func RegisterWithOptions(
+	e *echo.Group,
+	logger *logrus.Entry,
+	teamService team.Service,
+	userService user.Service,
+	billingService billing.Service,
+	escalationService escalation.Service,
+	dataPlaneCleaner DataPlaneCleaner,
 	lifecyclePublisher ...hubcontrol.LifecyclePublisher,
 ) *echo.Group {
 	var pub hubcontrol.LifecyclePublisher
@@ -41,6 +61,7 @@ func Register(
 		BillingService:     billingService,
 		EscalationService:  escalationService,
 		LifecyclePublisher: pub,
+		DataPlaneCleaner:   dataPlaneCleaner,
 	}
 
 	TeamGuard := mw.TeamGuardFactory(logger, teamService)

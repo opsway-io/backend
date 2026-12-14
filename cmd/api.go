@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -12,13 +14,13 @@ import (
 	"github.com/opsway-io/backend/internal/changelog"
 	"github.com/opsway-io/backend/internal/check"
 	"github.com/opsway-io/backend/internal/connectors/clickhouse"
-	"github.com/opsway-io/backend/internal/usage"
 	"github.com/opsway-io/backend/internal/connectors/postgres"
 	"github.com/opsway-io/backend/internal/connectors/redis"
 	"github.com/opsway-io/backend/internal/entities"
 	"github.com/opsway-io/backend/internal/escalation"
 	"github.com/opsway-io/backend/internal/event"
 	"github.com/opsway-io/backend/internal/heartbeats"
+	"github.com/opsway-io/backend/internal/hubcontrol"
 	"github.com/opsway-io/backend/internal/incident"
 	"github.com/opsway-io/backend/internal/k8s"
 	"github.com/opsway-io/backend/internal/llm"
@@ -33,6 +35,7 @@ import (
 	"github.com/opsway-io/backend/internal/statuspage"
 	"github.com/opsway-io/backend/internal/storage"
 	"github.com/opsway-io/backend/internal/team"
+	"github.com/opsway-io/backend/internal/usage"
 	"github.com/opsway-io/backend/internal/user"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -61,7 +64,10 @@ func runAPI(cmd *cobra.Command, args []string) {
 		"port": conf.REST.Port,
 	}).Info("Starting REST server")
 
-	ctx := context.Background()
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	redisClient, err := redis.NewClient(ctx, conf.Redis)
 	if err != nil {
@@ -262,18 +268,28 @@ func runAPI(cmd *cobra.Command, args []string) {
 	// Normalize legacy "TEAM" payment plan rows to canonical "PRO"
 	_ = db.Model(&entities.Team{}).Where("payment_plan = ?", entities.PaymentPlanTeam).Update("payment_plan", entities.PaymentPlanPro).Error
 
-	// Periodically reset expired monthly usage counters across all products and tiers
+	// Periodically reset expired monthly usage counters across all products and tiers (leader-locked across replicas)
 	go func() {
-		_ = billingService.ResetExpiredFreeUsage(context.Background())
+		runReset := func() {
+			if hubcontrol.TryAcquireIntervalLock(ctx, redisClient, "hub:lock:reset_free_usage", 55*time.Minute) {
+				_ = billingService.ResetExpiredFreeUsage(ctx)
+			}
+		}
+		runReset()
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
-		for range ticker.C {
-			_ = billingService.ResetExpiredFreeUsage(context.Background())
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				runReset()
+			}
 		}
 	}()
 
 	// Periodically enforce per-team retention policies on ClickHouse checks & Postgres investigations
-	usage.StartRetentionReaper(context.Background(), db, ch_db, l.WithField("component", "retention_reaper"), time.Hour)
+	usage.StartRetentionReaperWithLock(ctx, db, ch_db, redisClient, l.WithField("component", "retention_reaper"), time.Hour)
 
 	changelogService := changelog.NewService(db)
 
@@ -330,6 +346,7 @@ func runAPI(cmd *cobra.Command, args []string) {
 		LogSearchAgentKey:  conf.LogSearch.AgentAPIKey,
 		PantomathURL:       conf.Pantomath.URL,
 		PantomathEnabled:   conf.Pantomath.Enabled,
+		AgentsURL:          conf.Agents.URL,
 	}
 
 	srv, err := rest.NewServer(
@@ -366,7 +383,22 @@ func runAPI(cmd *cobra.Command, args []string) {
 		l.WithError(err).Fatal("Failed to create REST server")
 	}
 
-	if err := srv.Start(); err != nil {
-		l.WithError(err).Fatal("Failed to start REST server")
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Start()
+	}()
+
+	select {
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			l.WithError(err).Fatal("Failed to start REST server")
+		}
+	case <-ctx.Done():
+		l.Info("Received shutdown signal; draining in-flight requests and BYOC tunnels")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			l.WithError(err).Warn("Graceful REST shutdown did not complete cleanly")
+		}
 	}
 }

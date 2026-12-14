@@ -23,32 +23,128 @@ type DiscoveredResource struct {
 
 type Service interface {
 	SetMonitoringConfig(monitoringURL, internalKey string)
+	SetProductConfig(product entities.ProductSlug, baseURL, internalKey string)
 	ListServiceCatalog(ctx context.Context, teamID uint) ([]entities.ServiceCatalogItem, error)
 	UpsertServiceCatalogItem(ctx context.Context, item *entities.ServiceCatalogItem) (*entities.ServiceCatalogItem, error)
 	DeleteServiceCatalogItem(ctx context.Context, teamID uint, itemID uint) error
 	DiscoverMonitoringResources(ctx context.Context, teamID uint) ([]DiscoveredResource, error)
+	DiscoverAllProductResources(ctx context.Context, teamID uint) []DiscoveredResource
+}
+
+type productEndpoint struct {
+	baseURL     string
+	internalKey string
 }
 
 type serviceImpl struct {
 	db                    *gorm.DB
 	monitoringURL         string
 	monitoringInternalKey string
+	productEndpoints      map[entities.ProductSlug]productEndpoint
 	httpClient            *http.Client
 }
 
 func NewService(db *gorm.DB) Service {
 	return &serviceImpl{
-		db:         db,
-		httpClient: &http.Client{Timeout: 3 * time.Second},
+		db:               db,
+		productEndpoints: make(map[entities.ProductSlug]productEndpoint),
+		httpClient:       &http.Client{Timeout: 3 * time.Second},
 	}
 }
 
 func (s *serviceImpl) SetMonitoringConfig(monitoringURL, internalKey string) {
 	s.monitoringURL = strings.TrimRight(strings.TrimSpace(monitoringURL), "/")
 	s.monitoringInternalKey = strings.TrimSpace(internalKey)
+	s.SetProductConfig(entities.ProductMonitoring, monitoringURL, internalKey)
 	if s.httpClient == nil {
 		s.httpClient = &http.Client{Timeout: 3 * time.Second}
 	}
+}
+
+func (s *serviceImpl) SetProductConfig(product entities.ProductSlug, baseURL, internalKey string) {
+	cleanURL := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if cleanURL == "" {
+		return
+	}
+	if s.productEndpoints == nil {
+		s.productEndpoints = make(map[entities.ProductSlug]productEndpoint)
+	}
+	s.productEndpoints[product] = productEndpoint{
+		baseURL:     cleanURL,
+		internalKey: strings.TrimSpace(internalKey),
+	}
+}
+
+func (s *serviceImpl) DiscoverAllProductResources(ctx context.Context, teamID uint) []DiscoveredResource {
+	var all []DiscoveredResource
+	if mon, err := s.DiscoverMonitoringResources(ctx, teamID); err == nil {
+		all = append(all, mon...)
+	}
+	for _, prod := range []entities.ProductSlug{
+		entities.ProductLogSearch,
+		entities.ProductPantomath,
+		entities.ProductManagedAgent,
+	} {
+		ep, ok := s.productEndpoints[prod]
+		if !ok || ep.baseURL == "" {
+			continue
+		}
+		if res, err := s.fetchRemoteProductResources(ctx, teamID, prod, ep.baseURL, ep.internalKey); err == nil {
+			all = append(all, res...)
+		}
+	}
+	return all
+}
+
+func (s *serviceImpl) fetchRemoteProductResources(ctx context.Context, teamID uint, product entities.ProductSlug, baseURL, internalKey string) ([]DiscoveredResource, error) {
+	client := s.httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 3 * time.Second}
+	}
+	tenant := fmt.Sprintf("team_%d", teamID)
+	endpoint := fmt.Sprintf("%s/v1/internal/catalog-resources?tenant=%s", baseURL, url.QueryEscape(tenant))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Opsway-Tenant-ID", tenant)
+	if internalKey != "" {
+		req.Header.Set("Authorization", "Bearer "+internalKey)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s catalog-resources returned status %d", product, resp.StatusCode)
+	}
+	var parsed struct {
+		Resources []struct {
+			ID   interface{}            `json:"id"`
+			Name string                 `json:"name"`
+			Type string                 `json:"type"`
+			Meta map[string]interface{} `json:"meta,omitempty"`
+		} `json:"resources"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return nil, err
+	}
+	out := make([]DiscoveredResource, 0, len(parsed.Resources))
+	for _, r := range parsed.Resources {
+		var numericID uint
+		if f, ok := r.ID.(float64); ok && f > 0 {
+			numericID = uint(f)
+		}
+		out = append(out, DiscoveredResource{
+			ID:      numericID,
+			Name:    r.Name,
+			Product: string(product),
+			Type:    r.Type,
+			Meta:    r.Meta,
+		})
+	}
+	return out, nil
 }
 
 func (s *serviceImpl) DiscoverMonitoringResources(ctx context.Context, teamID uint) ([]DiscoveredResource, error) {

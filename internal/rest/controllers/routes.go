@@ -199,6 +199,10 @@ func Register(
 	if mcpGatewayCfg.MonitoringURL != "" {
 		usageService.SetMonitoringConfig(mcpGatewayCfg.MonitoringURL, monitoringInternalKey)
 	}
+	if mcpGatewayCfg.AgentsURL != "" {
+		usageService.SetAgentsConfig(mcpGatewayCfg.AgentsURL, monitoringInternalKey)
+	}
+	lifecyclePublisher := hubcontrol.NewLifecyclePublisher(redisClient, logger.WithField("module", "hub_lifecycle"))
 	usageGuard := usage.NewGuard(
 		db,
 		usageService,
@@ -208,6 +212,8 @@ func Register(
 		logger.WithField("module", "usage-guard"),
 	)
 	usageGuard.SetInvestigationService(investigationService)
+	usageGuard.SetRedis(redisClient)
+	usageGuard.SetLifecyclePublisher(lifecyclePublisher)
 	usageGuard.Start(context.Background())
 	investigationService.StartScheduler(context.Background())
 
@@ -231,14 +237,25 @@ func Register(
 
 	// Healthz
 
-	healthz.Register(root, logger)
+	healthz.Register(root, logger, db, redisClient)
 
 	// Hub Control Plane services (decoupled from Monitoring & Autonomous Agents)
 	catalogService := catalog.NewService(db)
 	if mcpGatewayCfg.MonitoringURL != "" {
 		catalogService.SetMonitoringConfig(mcpGatewayCfg.MonitoringURL, monitoringInternalKey)
 	}
-	lifecyclePublisher := hubcontrol.NewLifecyclePublisher(redisClient, logger.WithField("module", "hub_lifecycle"))
+	if mcpGatewayCfg.LogSearchURL != "" {
+		catalogService.SetProductConfig(entities.ProductLogSearch, mcpGatewayCfg.LogSearchURL, mcpGatewayCfg.LogSearchAgentKey)
+	}
+	if mcpGatewayCfg.PantomathURL != "" {
+		catalogService.SetProductConfig(entities.ProductPantomath, mcpGatewayCfg.PantomathURL, mcpGatewayCfg.LogSearchAgentKey)
+	}
+	if mcpGatewayCfg.AgentsURL != "" {
+		catalogService.SetProductConfig(entities.ProductManagedAgent, mcpGatewayCfg.AgentsURL, monitoringInternalKey)
+	}
+	if redisClient != nil {
+		dataPlaneService.Broker().SetRedis(context.Background(), redisClient)
+	}
 	webhookHandlers.LifecyclePublisher = lifecyclePublisher
 	platformService := platform.NewService(db, logger.WithField("module", "platform"))
 	ProductGuard := middleware.ProductGuardFactory(logger, platformService)
@@ -254,7 +271,7 @@ func Register(
 	// Teams
 
 	AllowedRoles := middleware.RoleGuardFactory(logger, teamService)
-	teamsGroup := teams.Register(authRoot, logger, teamService, userService, billingService, escalationService, lifecyclePublisher)
+	teamsGroup := teams.RegisterWithOptions(authRoot, logger, teamService, userService, billingService, escalationService, dataPlaneService, lifecyclePublisher)
 	teamsGroup.GET("/audit-logs", func(c echo.Context) error {
 		teamID, err := strconv.ParseUint(c.Param("teamId"), 10, 64)
 		if err != nil || teamID == 0 {
@@ -344,4 +361,5 @@ func Register(
 	)
 	suiteHandlers.DataPlaneRouter = dataPlaneService
 	suiteHandlers.BYOCTokenMinter = mintBYOCTeamToken
+	suiteHandlers.AgentsURL = mcpGatewayCfg.AgentsURL
 }

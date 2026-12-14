@@ -6,19 +6,46 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
-	"net"
+	"html"
 	"net/http"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/entities"
+	"github.com/opsway-io/backend/internal/netutil"
 	hs "github.com/opsway-io/backend/internal/rest/handlers"
 	"github.com/opsway-io/backend/internal/rest/helpers"
 )
+
+type asyncNotificationJob struct {
+	handlers   *Handlers
+	teamEntity *entities.Team
+	teamID     uint
+	req        InternalNotificationDispatchRequest
+}
+
+var (
+	notifQueueOnce sync.Once
+	notifQueue     chan asyncNotificationJob
+)
+
+func getNotifQueue() chan asyncNotificationJob {
+	notifQueueOnce.Do(func() {
+		notifQueue = make(chan asyncNotificationJob, 256)
+		for i := 0; i < 4; i++ {
+			go func() {
+				for job := range notifQueue {
+					job.handlers.executeNotificationDispatch(context.Background(), job.teamEntity, job.teamID, job.req)
+				}
+			}()
+		}
+	})
+	return notifQueue
+}
 
 type InternalUsageIngestRequest struct {
 	TeamID  uint             `json:"teamId"`
@@ -122,26 +149,15 @@ func (t simpleEmailTemplate) PlainText() string { return t.plain }
 func (t simpleEmailTemplate) HTML() string      { return t.html }
 
 func isSafeControlWebhookURL(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
-		return false
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-			return false
-		}
-	}
-	return true
+	return netutil.ValidateWebhookURL(raw, false) == nil
 }
 
 // PostInternalNotificationsDispatch is Hub's centralized notification delivery endpoint.
 // Product services emit structured notification envelopes here so Hub delivers across the
 // team's 7 configured Workspace Integrations and user email preferences without exposing
 // webhook secrets or user contact tables to product services.
+// Delivery runs asynchronously via a bounded worker pool with retries so callers never
+// time out waiting on slow third-party webhooks.
 func (h *Handlers) PostInternalNotificationsDispatch(c echo.Context) error {
 	if !h.requireInternalControlAuth(c) {
 		return echo.ErrUnauthorized
@@ -165,9 +181,33 @@ func (h *Handlers) PostInternalNotificationsDispatch(c echo.Context) error {
 		return echo.ErrNotFound
 	}
 
+	teamCopy := *teamEntity
+	job := asyncNotificationJob{
+		handlers:   h,
+		teamEntity: &teamCopy,
+		teamID:     teamID,
+		req:        req,
+	}
+
+	select {
+	case getNotifQueue() <- job:
+		return c.JSON(http.StatusAccepted, map[string]interface{}{
+			"teamId": teamID,
+			"queued": true,
+		})
+	default:
+		go h.executeNotificationDispatch(context.Background(), &teamCopy, teamID, req)
+		return c.JSON(http.StatusAccepted, map[string]interface{}{
+			"teamId": teamID,
+			"queued": true,
+		})
+	}
+}
+
+func (h *Handlers) executeNotificationDispatch(ctx context.Context, teamEntity *entities.Team, teamID uint, req InternalNotificationDispatchRequest) ([]string, []string) {
 	dispatched := []string{}
 	failed := []string{}
-	httpClient := &http.Client{Timeout: 8 * time.Second}
+	httpClient := netutil.NewSSRFSafeClient(8 * time.Second)
 
 	postJSON := func(channelName string, targetURL string, payload interface{}) {
 		if !isSafeControlWebhookURL(targetURL) {
@@ -175,23 +215,43 @@ func (h *Handlers) PostInternalNotificationsDispatch(c echo.Context) error {
 			return
 		}
 		raw, _ := json.Marshal(payload)
-		httpReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(raw))
-		if reqErr != nil {
-			failed = append(failed, channelName)
-			return
+		var lastErr error
+		for attempt := 0; attempt < 3; attempt++ {
+			if attempt > 0 {
+				time.Sleep(time.Duration(attempt*attempt) * 500 * time.Millisecond)
+			}
+			reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			httpReq, reqErr := http.NewRequestWithContext(reqCtx, http.MethodPost, targetURL, bytes.NewReader(raw))
+			if reqErr != nil {
+				cancel()
+				lastErr = reqErr
+				break
+			}
+			httpReq.Header.Set("Content-Type", "application/json")
+			resp, doErr := httpClient.Do(httpReq)
+			if doErr != nil {
+				cancel()
+				lastErr = doErr
+				continue
+			}
+			_ = resp.Body.Close()
+			cancel()
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				dispatched = append(dispatched, channelName)
+				return
+			}
+			lastErr = fmt.Errorf("status %d", resp.StatusCode)
+			if resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
+				break
+			}
 		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		resp, doErr := httpClient.Do(httpReq)
-		if doErr != nil {
-			failed = append(failed, channelName)
-			return
+		if lastErr != nil && h.Logger != nil {
+			h.Logger.WithError(lastErr).WithFields(map[string]interface{}{
+				"teamId":  teamID,
+				"channel": channelName,
+			}).Warn("notification webhook dispatch failed")
 		}
-		defer resp.Body.Close()
-		if resp.StatusCode >= 400 {
-			failed = append(failed, channelName)
-			return
-		}
-		dispatched = append(dispatched, channelName)
+		failed = append(failed, channelName)
 	}
 
 	summaryText := fmt.Sprintf("[%s] %s\n%s", strings.ToUpper(req.Product), req.Title, req.Body)
@@ -243,7 +303,11 @@ func (h *Handlers) PostInternalNotificationsDispatch(c echo.Context) error {
 			})
 		}
 		if teamEntity.TelegramChatID != nil && strings.TrimSpace(*teamEntity.TelegramChatID) != "" {
-			if botToken := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")); botToken != "" {
+			botToken := strings.TrimSpace(h.TelegramBotToken)
+			if botToken == "" {
+				botToken = strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
+			}
+			if botToken != "" {
 				tgURL := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", botToken)
 				postJSON("telegram", tgURL, map[string]interface{}{
 					"chat_id": strings.TrimSpace(*teamEntity.TelegramChatID),
@@ -256,7 +320,14 @@ func (h *Handlers) PostInternalNotificationsDispatch(c echo.Context) error {
 	}
 
 	if h.EmailSender != nil && h.UserService != nil && len(req.TargetUserIDs) > 0 {
+		safeTitle := html.EscapeString(req.Title)
+		safeBody := strings.ReplaceAll(html.EscapeString(req.Body), "\n", "<br/>")
 		for _, uid := range req.TargetUserIDs {
+			if h.TeamService != nil {
+				if role, roleErr := h.TeamService.GetUserRole(ctx, teamID, uid); roleErr != nil || role == nil {
+					continue
+				}
+			}
 			u, uErr := h.UserService.GetUserByID(ctx, uid)
 			if uErr != nil || u == nil || strings.TrimSpace(u.Email) == "" {
 				continue
@@ -264,7 +335,7 @@ func (h *Handlers) PostInternalNotificationsDispatch(c echo.Context) error {
 			tpl := simpleEmailTemplate{
 				subject: fmt.Sprintf("[Opsway %s] %s", req.Product, req.Title),
 				plain:   summaryText,
-				html:    fmt.Sprintf("<h3>%s</h3><p>%s</p>", req.Title, strings.ReplaceAll(req.Body, "\n", "<br/>")),
+				html:    fmt.Sprintf("<h3>%s</h3><p>%s</p>", safeTitle, safeBody),
 			}
 			if sendErr := h.EmailSender.Send(ctx, u.Name, u.Email, tpl); sendErr == nil {
 				dispatched = append(dispatched, fmt.Sprintf("email:%d", uid))
@@ -281,12 +352,7 @@ func (h *Handlers) PostInternalNotificationsDispatch(c echo.Context) error {
 		}
 		_ = h.UsageService.IncrementCounter(context.Background(), teamID, prod, "notifications_sent", int64(len(dispatched)))
 	}
-
-	return c.JSON(http.StatusOK, map[string]interface{}{
-		"teamId":     teamID,
-		"dispatched": dispatched,
-		"failed":     failed,
-	})
+	return dispatched, failed
 }
 
 type InternalTeamMembersRequest struct {

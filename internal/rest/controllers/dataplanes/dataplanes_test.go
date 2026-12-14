@@ -53,6 +53,7 @@ func (s *stubDataPlaneService) RotateToken(_ context.Context, teamID uint, produ
 		RelayToken: "opsway_dp_rotated",
 	}, nil
 }
+func (s *stubDataPlaneService) DeleteAllForTeam(_ context.Context, _ uint) error { return nil }
 func (s *stubDataPlaneService) Delete(_ context.Context, _ uint, _ entities.ProductSlug) error {
 	return nil
 }

@@ -58,6 +58,7 @@ type Config struct {
 	Monitoring     MonitoringConfig                      `mapstructure:"monitoring"`
 	LogSearch      LogSearchConfig                       `mapstructure:"log_search"`
 	Pantomath      PantomathConfig                       `mapstructure:"pantomath"`
+	Agents         AgentsServiceConfig                   `mapstructure:"agents"`
 	Agent          AgentRunnerConfig                     `mapstructure:"agent"`
 	Platform       PlatformConfig                        `mapstructure:"platform"`
 	Telegram       TelegramConfig                        `mapstructure:"telegram"`
@@ -100,6 +101,12 @@ type LogSearchConfig struct {
 type PantomathConfig struct {
 	Enabled bool   `mapstructure:"enabled" default:"true"`
 	URL     string `mapstructure:"url" default:"http://pantomath.pantomath.svc.cluster.local:8000"`
+}
+
+// AgentsServiceConfig points Hub at the standalone Autonomous Agents product (opsway_agents).
+// When URL is set, Hub proxies agent triggers/events, pulls usage, and federates agents.* MCP tools.
+type AgentsServiceConfig struct {
+	URL string `mapstructure:"url" default:""`
 }
 
 type AgentRunnerConfig struct {

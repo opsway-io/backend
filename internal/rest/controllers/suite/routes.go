@@ -4,8 +4,8 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/apikey"
 	"github.com/opsway-io/backend/internal/catalog"
-	"github.com/opsway-io/backend/internal/entitlement"
 	"github.com/opsway-io/backend/internal/entities"
+	"github.com/opsway-io/backend/internal/entitlement"
 	"github.com/opsway-io/backend/internal/hubcontrol"
 	"github.com/opsway-io/backend/internal/investigation"
 	"github.com/opsway-io/backend/internal/mcp"
@@ -16,6 +16,7 @@ import (
 	"github.com/opsway-io/backend/internal/usage"
 	"github.com/opsway-io/backend/internal/user"
 	"github.com/sirupsen/logrus"
+	"net/http"
 )
 
 type Handlers struct {
@@ -34,7 +35,12 @@ type Handlers struct {
 	UsageGuard           *usage.Guard
 	InternalAgentKey     string
 	PantomathURL         string
-	Logger               *logrus.Entry
+	// AgentsURL is the standalone Autonomous Agents service (opsway_agents). When set, internal
+	// agent triggers/events are proxied there so a single trigger/investigation store is used.
+	AgentsURL        string
+	TelegramBotToken string
+	Logger           *logrus.Entry
+	httpClient       *http.Client
 }
 
 func Register(
