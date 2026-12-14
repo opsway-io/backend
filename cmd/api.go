@@ -348,6 +348,7 @@ func runAPI(cmd *cobra.Command, args []string) {
 		PantomathEnabled:   conf.Pantomath.Enabled,
 		AgentsURL:          conf.Agents.URL,
 		TracesURL:          conf.Traces.URL,
+		IncidentsURL:       conf.Incidents.URL,
 	}
 
 	srv, err := rest.NewServer(

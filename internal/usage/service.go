@@ -102,12 +102,24 @@ type TracesUsage struct {
 	ActiveServices int64                    `json:"activeServices"`
 }
 
+type IncidentsUsage struct {
+	Tier               entities.EntitlementTier `json:"tier"`
+	Enabled            bool                     `json:"enabled"`
+	Quotas             []QuotaItem              `json:"quotas"`
+	IncidentsTotal     int64                    `json:"incidentsTotal"`
+	OpenIncidents      int64                    `json:"openIncidents"`
+	Schedules          int64                    `json:"schedules"`
+	EscalationPolicies int64                    `json:"escalationPolicies"`
+	Postmortems        int64                    `json:"postmortems"`
+}
+
 type ProductsUsage struct {
 	Monitoring   MonitoringUsage   `json:"monitoring"`
 	LogSearch    LogSearchUsage    `json:"logSearch"`
 	ManagedAgent ManagedAgentUsage `json:"managedAgent"`
 	Pantomath    PantomathUsage    `json:"pantomath"`
 	Traces       TracesUsage       `json:"traces"`
+	Incidents    IncidentsUsage    `json:"incidents"`
 }
 
 type PlatformUsage struct {
@@ -240,6 +252,7 @@ type Service interface {
 	SetMonitoringConfig(monitoringURL, internalKey string)
 	SetAgentsConfig(agentsURL, internalKey string)
 	SetTracesConfig(tracesURL, internalKey string)
+	SetIncidentsConfig(incidentsURL, internalKey string)
 	GetTeamUsage(ctx context.Context, teamID uint, from, to time.Time) (*TeamUsageResponse, error)
 	IncrementCounter(ctx context.Context, teamID uint, product entities.ProductSlug, metricKey string, delta int64) error
 	UpdateOverageSettings(ctx context.Context, teamID uint, allowOverage bool, spendCapCents *int) (*OverageSettings, error)
@@ -260,6 +273,8 @@ type serviceImpl struct {
 	agentsInternalKey     string
 	tracesURL             string
 	tracesInternalKey     string
+	incidentsURL          string
+	incidentsInternalKey  string
 	logSearchURL          string
 	logSearchAgentKey     string
 	pantomathURL          string
@@ -305,6 +320,54 @@ func (s *serviceImpl) SetAgentsConfig(agentsURL, internalKey string) {
 func (s *serviceImpl) SetTracesConfig(tracesURL, internalKey string) {
 	s.tracesURL = strings.TrimRight(strings.TrimSpace(tracesURL), "/")
 	s.tracesInternalKey = strings.TrimSpace(internalKey)
+}
+
+func (s *serviceImpl) SetIncidentsConfig(incidentsURL, internalKey string) {
+	s.incidentsURL = strings.TrimRight(strings.TrimSpace(incidentsURL), "/")
+	s.incidentsInternalKey = strings.TrimSpace(internalKey)
+}
+
+func (s *serviceImpl) fetchIncidentsUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
+	if s.incidentsURL == "" {
+		return nil, nil
+	}
+	client := s.monitoringHTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 3 * time.Second}
+	}
+	q := url.Values{}
+	q.Set("tenant", fmt.Sprintf("team_%d", teamID))
+	q.Set("from", from.UTC().Format(time.RFC3339))
+	q.Set("to", to.UTC().Format(time.RFC3339))
+	endpoint := fmt.Sprintf("%s/v1/internal/usage?%s", s.incidentsURL, q.Encode())
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	internalKey := s.incidentsInternalKey
+	if internalKey == "" {
+		internalKey = s.monitoringInternalKey
+	}
+	if internalKey == "" {
+		internalKey = s.logSearchAgentKey
+	}
+	if internalKey != "" {
+		req.Header.Set("Authorization", "Bearer "+internalKey)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("incidents usage endpoint returned status %d", resp.StatusCode)
+	}
+	var snap hubsdk.ProductUsageSnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+		return nil, err
+	}
+	return &snap, nil
 }
 
 func (s *serviceImpl) fetchTracesUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
@@ -1406,11 +1469,31 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	}
 	tracesQuota := buildQuotaItem("spans", "Monthly Spans", float64(tracesSpans), tracesLimit, "spans", nil)
 
+	incEnt := getEnt(entities.ProductIncidents)
+	var incTotal, incOpen, incSchedules, incPolicies, incPostmortems int64
+	incSnap, incErr := s.fetchIncidentsUsage(ctx, teamID, from, to)
+	if incErr != nil {
+		upstreamErrors[entities.ProductIncidents] = true
+	}
+	if incSnap != nil && incErr == nil {
+		incTotal = incSnap.Stats["incidents"]
+		incOpen = incSnap.Stats["openIncidents"]
+		incSchedules = incSnap.Stats["schedules"]
+		incPolicies = incSnap.Stats["escalationPolicies"]
+		incPostmortems = incSnap.Stats["postmortems"]
+	}
+	incLimit := float64(entities.DefaultMonthlyQuota(entities.ProductIncidents, incEnt.Tier))
+	if incEnt.MonthlyQuota != 0 {
+		incLimit = float64(incEnt.MonthlyQuota)
+	}
+	incQuota := buildQuotaItem("incidents", "Monthly Incidents", float64(incTotal), incLimit, "incidents", nil)
+
 	hasAnyPaidProduct := entities.IsPaidTier(monEnt.Tier) ||
 		entities.IsPaidTier(logEnt.Tier) ||
 		entities.IsPaidTier(agentEnt.Tier) ||
 		entities.IsPaidTier(pantoEnt.Tier) ||
 		entities.IsPaidTier(tracesEnt.Tier) ||
+		entities.IsPaidTier(incEnt.Tier) ||
 		entities.IsPaidTier(entities.NormalizeTier(string(team.PaymentPlan)))
 	if platEnt, ok := entMap[entities.ProductPlatform]; ok && entities.IsPaidTier(platEnt.Tier) && platEnt.Enabled {
 		hasAnyPaidProduct = true
@@ -1569,6 +1652,16 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 				TracesIngested: tracesCount,
 				ErrorSpans:     tracesErrors,
 				ActiveServices: tracesServices,
+			},
+			Incidents: IncidentsUsage{
+				Tier:               incEnt.Tier,
+				Enabled:            incEnt.Enabled,
+				Quotas:             []QuotaItem{incQuota},
+				IncidentsTotal:     incTotal,
+				OpenIncidents:      incOpen,
+				Schedules:          incSchedules,
+				EscalationPolicies: incPolicies,
+				Postmortems:        incPostmortems,
 			},
 		},
 		Platform: PlatformUsage{

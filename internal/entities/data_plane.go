@@ -32,6 +32,7 @@ func SupportedDataPlaneProducts() []ProductSlug {
 		ProductPantomath,
 		ProductManagedAgent,
 		ProductTraces,
+		ProductIncidents,
 	}
 }
 

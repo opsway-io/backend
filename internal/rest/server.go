@@ -101,6 +101,7 @@ func NewServer(
 				"https://pantomath.opsway.eu",
 				"https://agents.opsway.eu",
 				"https://traces.opsway.eu",
+				"https://incidents.opsway.eu",
 			},
 			AllowCredentials: true,
 		}),

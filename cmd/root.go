@@ -60,6 +60,7 @@ type Config struct {
 	Pantomath      PantomathConfig                       `mapstructure:"pantomath"`
 	Agents         AgentsServiceConfig                   `mapstructure:"agents"`
 	Traces         TracesServiceConfig                   `mapstructure:"traces"`
+	Incidents      IncidentsServiceConfig                `mapstructure:"incidents"`
 	Agent          AgentRunnerConfig                     `mapstructure:"agent"`
 	Platform       PlatformConfig                        `mapstructure:"platform"`
 	Telegram       TelegramConfig                        `mapstructure:"telegram"`
@@ -112,6 +113,11 @@ type AgentsServiceConfig struct {
 
 // TracesServiceConfig points Hub at the standalone Distributed Tracing & APM product (opsway_traces).
 type TracesServiceConfig struct {
+	URL string `mapstructure:"url" default:""`
+}
+
+// IncidentsServiceConfig points Hub at the standalone On-Call & Incident Response product (opsway_incidents).
+type IncidentsServiceConfig struct {
 	URL string `mapstructure:"url" default:""`
 }
 

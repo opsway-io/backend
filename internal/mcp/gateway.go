@@ -73,6 +73,7 @@ type GatewayConfig struct {
 	PantomathEnabled   bool
 	AgentsURL          string
 	TracesURL          string
+	IncidentsURL       string
 }
 
 type DataPlaneRouter interface {
@@ -442,6 +443,7 @@ func (g *gatewayImpl) ListTools(ctx context.Context, teamID uint) []Tool {
 		{entities.ProductPantomath, "pantomath.", g.cfg.PantomathURL, g.cfg.LogSearchAgentKey},
 		{entities.ProductManagedAgent, "agents.", g.cfg.AgentsURL, g.cfg.MonitoringAPIKey},
 		{entities.ProductTraces, "traces.", g.cfg.TracesURL, g.cfg.MonitoringAPIKey},
+		{entities.ProductIncidents, "incidents.", g.cfg.IncidentsURL, g.cfg.MonitoringAPIKey},
 	} {
 		if strings.TrimSpace(spec.baseURL) == "" || !g.isProductEnabled(ctx, teamID, spec.product) {
 			continue
@@ -542,6 +544,8 @@ func productForTool(toolName string) (entities.ProductSlug, bool) {
 		return entities.ProductManagedAgent, true
 	case strings.HasPrefix(toolName, "traces."):
 		return entities.ProductTraces, true
+	case strings.HasPrefix(toolName, "incidents."):
+		return entities.ProductIncidents, true
 	default:
 		return "", false
 	}
@@ -560,6 +564,10 @@ func (g *gatewayImpl) CallTool(ctx context.Context, teamID uint, toolName string
 
 	if strings.HasPrefix(toolName, "traces.") {
 		return g.callTracesMCP(ctx, teamID, toolName, args)
+	}
+
+	if strings.HasPrefix(toolName, "incidents.") {
+		return g.callIncidentsMCP(ctx, teamID, toolName, args)
 	}
 
 	if strings.HasPrefix(toolName, "monitoring.") && strings.TrimSpace(g.cfg.MonitoringURL) != "" {
@@ -1060,6 +1068,68 @@ func (g *gatewayImpl) callTracesMCP(ctx context.Context, teamID uint, toolName s
 	result, parseErr := parseMCPToolResponse(respBytes)
 	if parseErr != nil {
 		return textResult(map[string]interface{}{"error": parseErr.Error(), "tool": toolName, "product": "traces"}, true), nil
+	}
+	return result, nil
+}
+
+func (g *gatewayImpl) callIncidentsMCP(ctx context.Context, teamID uint, toolName string, args map[string]interface{}) (*ToolCallResult, error) {
+	if res, handled, err := g.tryBYOCMCP(ctx, teamID, entities.ProductIncidents, toolName, args); handled {
+		return res, err
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(g.cfg.IncidentsURL), "/")
+	if baseURL == "" {
+		return textResult(map[string]interface{}{
+			"error":   "Incidents upstream URL is not configured",
+			"tool":    toolName,
+			"product": "incidents",
+		}, true), nil
+	}
+	rpcReq := JSONRPCRequest{
+		JSONRPC: "2.0",
+		ID:      1,
+		Method:  "tools/call",
+		Params: mustMarshal(ToolCallParams{
+			Name:      toolName,
+			Arguments: args,
+		}),
+	}
+	bodyBytes, _ := json.Marshal(rpcReq)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/mcp", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return textResult(map[string]interface{}{"error": err.Error(), "tool": toolName}, true), nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	apiKey := strings.TrimSpace(g.cfg.MonitoringAPIKey)
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(g.cfg.LogSearchAgentKey)
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	req.Header.Set("X-Opsway-Tenant-ID", fmt.Sprintf("team_%d", teamID))
+	req.Header.Set("X-Opsway-Team-Id", fmt.Sprintf("%d", teamID))
+
+	resp, err := g.httpClient.Do(req)
+	if err != nil {
+		return textResult(map[string]interface{}{
+			"error":   fmt.Sprintf("incidents MCP upstream unreachable: %v", err),
+			"tool":    toolName,
+			"product": "incidents",
+		}, true), nil
+	}
+	defer resp.Body.Close()
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode != http.StatusOK {
+		return textResult(map[string]interface{}{
+			"error":   fmt.Sprintf("incidents MCP returned HTTP %d", resp.StatusCode),
+			"tool":    toolName,
+			"product": "incidents",
+		}, true), nil
+	}
+	result, parseErr := parseMCPToolResponse(respBytes)
+	if parseErr != nil {
+		return textResult(map[string]interface{}{"error": parseErr.Error(), "tool": toolName, "product": "incidents"}, true), nil
 	}
 	return result, nil
 }

@@ -96,6 +96,9 @@ agents:
 traces:
   url: "http://traces:8080"
 
+incidents:
+  url: "http://incidents:8080"
+
 pantomath:
   enabled: true
   url: "http://pantomath:8000"

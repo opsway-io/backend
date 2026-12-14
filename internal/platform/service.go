@@ -88,6 +88,8 @@ func defaultDescription(p entities.ProductSlug) string {
 		return "Pantomath service intelligence and deployment tracking"
 	case entities.ProductTraces:
 		return "OpenTelemetry distributed tracing, span waterfalls, and service dependency maps"
+	case entities.ProductIncidents:
+		return "On-call rotation schedules, escalation policies, incident timelines, and AI-assisted blameless postmortems"
 	default:
 		return ""
 	}
