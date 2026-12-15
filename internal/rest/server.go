@@ -86,7 +86,7 @@ func NewServer(
 
 	e.Use(
 		middleware.Recover(),
-		TracingMiddleware("opsway-hub-api"),
+		TracingMiddleware("opsway-hub-api", mcpGatewayCfg.TracesURL, mcpGatewayCfg.MonitoringAPIKey),
 		middleware.Logger(),
 		middleware.CORSWithConfig(middleware.CORSConfig{
 			AllowOrigins: []string{

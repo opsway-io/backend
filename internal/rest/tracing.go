@@ -46,9 +46,12 @@ func parseTraceparent(header string) (traceID, parentSpanID string) {
 }
 
 // TracingMiddleware exports async batched HTTP server spans to Opsway Traces (POST /v1/traces)
-// whenever OPSWAY_TRACES_URL is configured. No-op in local/unit-test runs without OPSWAY_TRACES_URL.
-func TracingMiddleware(serviceName string) echo.MiddlewareFunc {
+// whenever OPSWAY_TRACES_URL (or fallbackURL) is configured.
+func TracingMiddleware(serviceName, fallbackURL, fallbackAPIKey string) echo.MiddlewareFunc {
 	tracesURL := strings.TrimRight(strings.TrimSpace(os.Getenv("OPSWAY_TRACES_URL")), "/")
+	if tracesURL == "" {
+		tracesURL = strings.TrimRight(strings.TrimSpace(fallbackURL), "/")
+	}
 	if tracesURL == "" {
 		return func(next echo.HandlerFunc) echo.HandlerFunc { return next }
 	}
@@ -58,6 +61,9 @@ func TracingMiddleware(serviceName string) echo.MiddlewareFunc {
 	}
 	if apiKey == "" {
 		apiKey = strings.TrimSpace(os.Getenv("AGENT_API_KEY"))
+	}
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(fallbackAPIKey)
 	}
 	tenantID := strings.TrimSpace(os.Getenv("OPSWAY_TRACES_TENANT_ID"))
 	if tenantID == "" {
