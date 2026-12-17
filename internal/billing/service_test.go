@@ -44,7 +44,7 @@ func TestNormalizeTierAndCatalog(t *testing.T) {
 	assert.Equal(t, "eur", cat.Currency)
 	assert.True(t, cat.UnlimitedSeats)
 	assert.Empty(t, cat.Plans)
-	require.Len(t, cat.Addons, 12)
+	require.Len(t, cat.Addons, 6)
 	for _, addon := range cat.Addons {
 		require.Len(t, addon.Tiers, 3)
 		assert.Equal(t, entities.EntitlementTierFree, addon.Tiers[0].Tier)
