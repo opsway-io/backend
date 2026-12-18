@@ -36,4 +36,4 @@ jobs:
           context: .
           push: true
           tags: |
-            naueramant/opsway-backend:${{ steps.prep.outputs.BUILD_ID }}
+            teisn/opsway-backend:${{ steps.prep.outputs.BUILD_ID }}
