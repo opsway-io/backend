@@ -318,7 +318,12 @@ func Register(
 
 	// API Keys
 
-	apikeys.Register(authRoot, logger, teamService, apiKeyService, lifecyclePublisher)
+	apikeys.RegisterWithKeyAuth(
+		root,
+		[]echo.MiddlewareFunc{AuthGuard(), auditLogService.Middleware()},
+		auditLogService.Middleware(),
+		logger, teamService, apiKeyService, lifecyclePublisher,
+	)
 
 	// Platform Feature Flags & Owners
 	platformController.Register(authRoot, logger.WithField("module", "platform"), platformService)
