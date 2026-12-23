@@ -1,6 +1,11 @@
 package authentication
 
 import (
+	"context"
+	"net/http"
+
+	"github.com/opsway-io/backend/internal/entities"
+	hs "github.com/opsway-io/backend/internal/rest/handlers"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -28,8 +33,41 @@ type Handlers struct {
 	EntitlementService    entitlement.Service
 	PlatformService       platform.Service
 	MFAService            mfa.Service
+	LoginPolicy           LoginPolicy
 	OAuthConfig           *OAuthConfig
 	AuthConfig            *authentication.Config
+}
+
+// LoginPolicy can refuse a sign-in method for a user, e.g. when their team
+// enforces single sign-on.
+type LoginPolicy interface {
+	CheckLogin(ctx context.Context, u *entities.User) error
+}
+
+type Option func(*Handlers)
+
+func WithMFA(s mfa.Service) Option { return func(h *Handlers) { h.MFAService = s } }
+
+func WithLoginPolicy(p LoginPolicy) Option { return func(h *Handlers) { h.LoginPolicy = p } }
+
+// SSORequiredResponse tells the client to use single sign-on instead.
+type SSORequiredResponse struct {
+	Message     string `json:"message"`
+	SSORequired bool   `json:"ssoRequired"`
+}
+
+// checkPolicy returns a 403 for c when the login policy refuses u.
+func (h *Handlers) checkPolicy(c hs.BaseContext, u *entities.User) error {
+	if h.LoginPolicy == nil {
+		return nil
+	}
+	if err := h.LoginPolicy.CheckLogin(c.Request().Context(), u); err != nil {
+		c.Log.WithError(err).Info("sign-in method refused by policy")
+		return c.JSON(http.StatusForbidden, SSORequiredResponse{
+			Message: "Your organization requires single sign-on. Use \"Sign in with SSO\".", SSORequired: true,
+		})
+	}
+	return nil
 }
 
 func Register(
@@ -44,7 +82,7 @@ func Register(
 	userService user.Service,
 	entitlementService entitlement.Service,
 	platformService platform.Service,
-	mfaService ...mfa.Service,
+	opts ...Option,
 ) {
 	h := &Handlers{
 		CookieService:         cookieService,
@@ -56,8 +94,8 @@ func Register(
 		EntitlementService:    entitlementService,
 		PlatformService:       platformService,
 	}
-	if len(mfaService) > 0 {
-		h.MFAService = mfaService[0]
+	for _, o := range opts {
+		o(h)
 	}
 
 	BaseHandler := handlers.BaseHandlerFactory(logger)

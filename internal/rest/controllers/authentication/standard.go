@@ -74,6 +74,10 @@ func (h *Handlers) PostLogin(c hs.BaseContext) error {
 		return echo.ErrUnauthorized
 	}
 
+	if err := h.checkPolicy(c, u); err != nil || c.Response().Committed {
+		return err
+	}
+
 	needsMFA, err := h.requiresMFA(c, u)
 	if err != nil {
 		c.Log.WithError(err).Error("failed to check 2fa status")

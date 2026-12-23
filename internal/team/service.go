@@ -60,6 +60,8 @@ type Service interface {
 	GetTeamInvitations(ctx context.Context, teamID uint) (*[]entities.TeamInvitation, error)
 	DeleteTeamInvitation(ctx context.Context, teamID uint, email string) error
 	InviteByEmail(ctx context.Context, teamID uint, role entities.TeamRole, email string) error
+	// AddUser makes userID a member with role (used by SSO/SCIM provisioning).
+	AddUser(ctx context.Context, teamID, userID uint, role entities.TeamRole) error
 	GenerateInviteLink(ctx context.Context, teamID uint, role entities.TeamRole, email string) (string, error)
 	AcceptInviteByToken(ctx context.Context, token string, user *entities.User) error
 }
@@ -141,6 +143,14 @@ func (s *ServiceImpl) GetUsersByID(ctx context.Context, teamId uint, offset *int
 
 func (s *ServiceImpl) GetUserRole(ctx context.Context, teamID, userID uint) (*entities.TeamRole, error) {
 	return s.repository.GetUserRole(ctx, teamID, userID)
+}
+
+func (s *ServiceImpl) AddUser(ctx context.Context, teamID, userID uint, role entities.TeamRole) error {
+	err := s.repository.AddUser(ctx, teamID, userID, role)
+	if err == nil {
+		_ = s.cache.DeleteTeamUserCount(ctx, teamID)
+	}
+	return err
 }
 
 func (s *ServiceImpl) RemoveUser(ctx context.Context, teamID, userID uint) error {

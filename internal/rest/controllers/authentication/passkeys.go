@@ -36,6 +36,7 @@ func RegisterPasskeys(
 	teamService team.Service,
 	userService user.Service,
 	passkeyService passkey.Service,
+	opts ...Option,
 ) {
 	h := &PasskeyHandlers{
 		Handlers: Handlers{
@@ -45,6 +46,9 @@ func RegisterPasskeys(
 			UserService:           userService,
 		},
 		PasskeyService: passkeyService,
+	}
+	for _, o := range opts {
+		o(&h.Handlers)
 	}
 	BaseHandler := hs.BaseHandlerFactory(logger)
 	AuthHandler := hs.AuthenticatedHandlerFactory(logger)
@@ -179,6 +183,9 @@ func (h *PasskeyHandlers) PostPasskeyLoginFinish(c hs.BaseContext) error {
 	u, err := h.UserService.GetUserAndTeamsByUserID(c.Request().Context(), userID)
 	if err != nil {
 		return echo.ErrInternalServerError
+	}
+	if err := h.checkPolicy(c, u); err != nil || c.Response().Committed {
+		return err
 	}
 	c.Log.WithField("user_id", u.ID).Info("user authenticated with passkey")
 	return h.startSession(c, u)

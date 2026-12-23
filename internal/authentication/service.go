@@ -46,6 +46,16 @@ type Config struct {
 	CookieDomain     string        `mapstructure:"cookie_domain"`
 	CookieSecure     bool          `mapstructure:"cookie_secure" default:"false"`
 	Passkeys         PasskeyConfig `mapstructure:"passkeys"`
+	SSO              SSOConfig     `mapstructure:"sso"`
+}
+
+// SSOConfig sets the URLs of the OIDC single sign-on flow.
+type SSOConfig struct {
+	// CallbackURL is this API's /v1/auth/sso/callback; teams register it at their IdP.
+	CallbackURL string `mapstructure:"callback_url"`
+	// SuccessURL and FailureURL are where the browser lands afterwards.
+	SuccessURL string `mapstructure:"success_url"`
+	FailureURL string `mapstructure:"failure_url"`
 }
 
 // PasskeyConfig sets the WebAuthn relying party. Passkeys are off without an

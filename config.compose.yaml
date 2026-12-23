@@ -19,6 +19,10 @@ authentication:
     rp_display_name: Opsway
     rp_origins:
       - "http://localhost:5173"
+  sso:
+    callback_url: "http://localhost:8001/v1/auth/sso/callback"
+    success_url: "http://localhost:5173/login/oauth"
+    failure_url: "http://localhost:5173/login"
 
 postgres:
   dsn: "host=postgres user=postgres password=pass dbname=opsway port=5432 sslmode=disable"
