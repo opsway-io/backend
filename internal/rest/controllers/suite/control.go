@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"github.com/opsway-io/backend/internal/push"
 	"html"
 	"net/http"
 	"os"
@@ -342,6 +343,26 @@ func (h *Handlers) executeNotificationDispatch(ctx context.Context, teamEntity *
 			} else {
 				failed = append(failed, fmt.Sprintf("email:%d", uid))
 			}
+		}
+	}
+
+	if h.PushService != nil && len(req.TargetUserIDs) > 0 {
+		members := make([]uint, 0, len(req.TargetUserIDs))
+		for _, uid := range req.TargetUserIDs {
+			if h.TeamService != nil {
+				if role, roleErr := h.TeamService.GetUserRole(ctx, teamID, uid); roleErr != nil || role == nil {
+					continue
+				}
+			}
+			members = append(members, uid)
+		}
+		if n := h.PushService.SendToUsers(ctx, members, push.Message{
+			Title: req.Title,
+			Body:  req.Body,
+			URL:   req.URL,
+			Tag:   req.EventType,
+		}); n > 0 {
+			dispatched = append(dispatched, fmt.Sprintf("push:%d", n))
 		}
 	}
 

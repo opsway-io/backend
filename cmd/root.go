@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"github.com/opsway-io/backend/internal/push"
 	"os"
 	"os/signal"
 	"strings"
@@ -70,6 +71,7 @@ type Config struct {
 	Agent          AgentRunnerConfig                     `mapstructure:"agent"`
 	Platform       PlatformConfig                        `mapstructure:"platform"`
 	Telegram       TelegramConfig                        `mapstructure:"telegram"`
+	Push           push.Config                           `mapstructure:"push"`
 	Twilio         TwilioConfig                          `mapstructure:"twilio"`
 }
 

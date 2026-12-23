@@ -137,3 +137,8 @@ twilio:
   account_sid: ""
   auth_token: ""
   from_number: ""
+
+push:
+  vapid_public_key: ""
+  vapid_private_key: ""
+  subject: "mailto:support@opsway.eu"

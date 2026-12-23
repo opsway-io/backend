@@ -75,6 +75,7 @@ func NewServer(
 	statusPageBaseURL string,
 	agentLLMClient llm.Client,
 	mcpGatewayCfg mcp.GatewayConfig,
+	opts ...controllers.Options,
 ) (*Server, error) {
 	cookieService := helpers.NewCookieService(authConfig)
 
@@ -168,6 +169,7 @@ func NewServer(
 		statusPageBaseURL,
 		agentLLMClient,
 		mcpGatewayCfg,
+		opts...,
 	)
 
 	return &Server{

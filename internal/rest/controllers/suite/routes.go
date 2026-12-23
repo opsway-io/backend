@@ -10,6 +10,7 @@ import (
 	"github.com/opsway-io/backend/internal/investigation"
 	"github.com/opsway-io/backend/internal/mcp"
 	"github.com/opsway-io/backend/internal/notification/email"
+	"github.com/opsway-io/backend/internal/push"
 	"github.com/opsway-io/backend/internal/rest/handlers"
 	mw "github.com/opsway-io/backend/internal/rest/middleware"
 	"github.com/opsway-io/backend/internal/team"
@@ -39,6 +40,7 @@ type Handlers struct {
 	// agent triggers/events are proxied there so a single trigger/investigation store is used.
 	AgentsURL        string
 	TelegramBotToken string
+	PushService      push.Service
 	Logger           *logrus.Entry
 	httpClient       *http.Client
 }
