@@ -148,7 +148,7 @@ func DefaultBillingCatalog() BillingCatalog {
 				Tiers: []CatalogAddonTier{
 					{
 						Tier:         entities.EntitlementTierFree,
-						Name:         "Log Search Free",
+						Name:         "Logs & Traces Free",
 						Price:        0,
 						Currency:     "eur",
 						LookupKey:    "addon_log_search_free",
@@ -164,7 +164,7 @@ func DefaultBillingCatalog() BillingCatalog {
 					},
 					{
 						Tier:         entities.EntitlementTierPro,
-						Name:         "Log Search Pro",
+						Name:         "Logs & Traces Pro",
 						Price:        12,
 						Currency:     "eur",
 						LookupKey:    "addon_log_search_pro",
@@ -181,7 +181,7 @@ func DefaultBillingCatalog() BillingCatalog {
 					},
 					{
 						Tier:         entities.EntitlementTierScale,
-						Name:         "Log Search Scale",
+						Name:         "Logs & Traces Scale",
 						Price:        49,
 						Currency:     "eur",
 						LookupKey:    "addon_log_search_scale",
