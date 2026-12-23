@@ -14,6 +14,11 @@ authentication:
   refresh_expires_in: 720h
   cookie_domain: localhost
   cookie_secure: false
+  passkeys:
+    rp_id: localhost
+    rp_display_name: Opsway
+    rp_origins:
+      - "http://localhost:5173"
 
 postgres:
   dsn: "host=postgres user=postgres password=pass dbname=opsway port=5432 sslmode=disable"
