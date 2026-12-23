@@ -64,14 +64,6 @@ func TestRegister_TeamRootRoutesNotOverwrittenByNotFoundHandler(t *testing.T) {
 		nil,
 		nil,
 		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		"https://status.opsway.eu",
-		nil,
 		mcp.GatewayConfig{},
 	)
 
@@ -89,6 +81,7 @@ func TestRegister_TeamRootRoutesNotOverwrittenByNotFoundHandler(t *testing.T) {
 		{http.MethodGet, "/v1/teams/:teamId/usage"},
 		{http.MethodGet, "/v1/teams/:teamId/apikeys"},
 		{http.MethodGet, "/v1/teams/:teamId/api-keys"},
+		{http.MethodPost, "/v1/teams/:teamId/heartbeats/:heartbeatId/ping"},
 	}
 
 	routesByKey := make(map[string]string, len(e.Routes()))
@@ -142,14 +135,6 @@ func TestAuditLogs_RequiresOwnerOrAdminRole(t *testing.T) {
 		nil,
 		nil,
 		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		"https://status.opsway.eu",
 		nil,
 		mcp.GatewayConfig{},
 	)
