@@ -128,7 +128,7 @@ func (t *Team) HasPaidProduct() bool {
 }
 
 // HasEnterprisePlatform returns true if the team has the workspace-level Enterprise
-// Platform add-on (BYOC Data Plane, SSO/SAML, audit export, priority 24/7 support).
+// Platform add-on (BYOC Data Plane, audit export, priority 24/7 support).
 func (t *Team) HasEnterprisePlatform() bool {
 	if t == nil {
 		return false

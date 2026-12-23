@@ -308,7 +308,7 @@ func DefaultBillingCatalog() BillingCatalog {
 						Features: []string{
 							"250 Managed AI investigations / month",
 							"20M monthly LLM tokens & 100 trigger rules",
-							"Autonomous auto-remediation, executable Runbooks & AI Gateway",
+							"Autonomous auto-remediation, executable Runbooks & LLM usage governance",
 							"180-day default history (up to 365d) & PAYG overage",
 						},
 					},
@@ -317,7 +317,7 @@ func DefaultBillingCatalog() BillingCatalog {
 			{
 				Product:     entities.ProductClusters,
 				Name:        "Opsway Kubernetes & FinOps",
-				Description: "Multi-cluster Kubernetes health, workload crash/OOM/DiskPressure detection, Flux/ArgoCD GitOps drift, and cloud/K8s/LLM FinOps cost optimization.",
+				Description: "Multi-cluster Kubernetes health, workload crash/OOM/DiskPressure detection, Flux/ArgoCD GitOps drift, and Kubernetes FinOps cost optimization.",
 				Subdomain:   "https://clusters.opsway.eu",
 				Tiers: []CatalogAddonTier{
 					{
@@ -332,7 +332,7 @@ func DefaultBillingCatalog() BillingCatalog {
 						Features: []string{
 							"Up to 5 Kubernetes nodes across clusters",
 							"CrashLoopBackOff, OOMKilled & DiskPressure detection",
-							"Cloud, Kubernetes & LLM spend anomaly alerts",
+							"Kubernetes workload cost & spend anomaly alerts",
 							"MCP federation for Autonomous Agents",
 						},
 					},
@@ -346,7 +346,7 @@ func DefaultBillingCatalog() BillingCatalog {
 						QuotaUnit:    "nodes",
 						Summary:      "Up to 50 K8s nodes · Fleet inventory · FinOps rightsizing engine",
 						Features: []string{
-							"Up to 50 Kubernetes nodes across multi-cloud fleets",
+							"Up to 50 Kubernetes nodes across clusters",
 							"Namespace & workload health scoring + GitOps drift",
 							"Automated FinOps rightsizing & idle-node recommendations",
 							"90-day cluster event & 12-month cost trend history",
@@ -362,7 +362,7 @@ func DefaultBillingCatalog() BillingCatalog {
 						QuotaUnit:    "nodes",
 						Summary:      "Unlimited K8s nodes · BYOC Data Plane · Executive chargeback",
 						Features: []string{
-							"Unlimited Kubernetes nodes, clusters & cloud accounts",
+							"Unlimited Kubernetes nodes & clusters",
 							"Enterprise BYOC Data Plane over outbound opsway-relay",
 							"Zero inbound cluster firewall rules required",
 							"Automated rightsizing workflows & multi-year FinOps audit",
@@ -420,7 +420,6 @@ func DefaultBillingCatalog() BillingCatalog {
 						Features: []string{
 							"Unlimited findings across all repos & clusters",
 							"Enterprise BYOC Data Plane over outbound opsway-relay",
-							"SOC2 / ISO27001 / NIS2 continuous posture evidence",
 							"Dedicated Autonomous Agent vulnerability patching",
 						},
 					},
@@ -431,14 +430,13 @@ func DefaultBillingCatalog() BillingCatalog {
 			Product:     entities.ProductPlatform,
 			Tier:        entities.EntitlementTierEnterprise,
 			Name:        "Enterprise Platform",
-			Description: "Workspace-wide add-on for self-hosted BYOC Data Planes, enterprise identity, compliance, and dedicated support.",
+			Description: "Workspace-wide add-on for self-hosted BYOC Data Planes, compliance retention, and dedicated support.",
 			Price:       99,
 			Currency:    "eur",
 			Interval:    "month",
 			LookupKey:   "addon_platform_enterprise",
 			Features: []string{
 				"BYOC Data Plane (Model 2) — run product data planes in your own VPC/cluster via outbound reverse tunnel with unlimited self-hosted ingestion & repos",
-				"SSO / SAML & SCIM workspace identity management",
 				"Audit log export & up to 365-day compliance retention",
 				"Priority 24/7 support & dedicated SLA",
 			},
