@@ -51,6 +51,21 @@ func (h *Handlers) GetOAuthCallback(c hs.BaseContext) error {
 		return c.Redirect(http.StatusTemporaryRedirect, h.OAuthConfig.FailureURL)
 	}
 
+	if h.MFAService != nil {
+		on, err := h.MFAService.IsEnabled(c.Request().Context(), user.ID)
+		if err != nil {
+			c.Log.WithError(err).Error("failed to check 2fa status")
+			return c.Redirect(http.StatusTemporaryRedirect, h.OAuthConfig.FailureURL)
+		}
+		if on {
+			token, err := h.MFAService.NewChallenge(c.Request().Context(), user.ID)
+			if err != nil {
+				return c.Redirect(http.StatusTemporaryRedirect, h.OAuthConfig.FailureURL)
+			}
+			return c.Redirect(http.StatusTemporaryRedirect, h.mfaRedirectURL(token))
+		}
+	}
+
 	accessToken, refreshToken, err := h.AuthenticationService.Generate(c.Request().Context(), user)
 	if err != nil {
 		c.Log.WithError(err).Error("failed to generate access token to complete oauth flow")
