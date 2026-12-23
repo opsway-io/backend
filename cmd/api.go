@@ -32,6 +32,7 @@ import (
 	proberPkg "github.com/opsway-io/backend/internal/prober"
 	"github.com/opsway-io/backend/internal/report"
 	"github.com/opsway-io/backend/internal/rest"
+	"github.com/opsway-io/backend/internal/rest/controllers"
 	"github.com/opsway-io/backend/internal/statuspage"
 	"github.com/opsway-io/backend/internal/storage"
 	"github.com/opsway-io/backend/internal/team"
@@ -85,6 +86,7 @@ func runAPI(cmd *cobra.Command, args []string) {
 	db.AutoMigrate(
 		entities.User{},
 		entities.Team{},
+		entities.PushSubscription{},
 		entities.Monitor{},
 		entities.MonitorSettings{},
 		entities.MonitorStep{},
@@ -386,6 +388,7 @@ func runAPI(cmd *cobra.Command, args []string) {
 		conf.StatusPage.BaseURL,
 		agentLLMClient,
 		mcpGatewayCfg,
+		controllers.Options{Push: conf.Push},
 	)
 	if err != nil {
 		l.WithError(err).Fatal("Failed to create REST server")

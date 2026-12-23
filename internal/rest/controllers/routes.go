@@ -29,6 +29,7 @@ import (
 	"github.com/opsway-io/backend/internal/monitor"
 	"github.com/opsway-io/backend/internal/notification/email"
 	"github.com/opsway-io/backend/internal/platform"
+	pushsvc "github.com/opsway-io/backend/internal/push"
 	proberService "github.com/opsway-io/backend/internal/prober"
 	"github.com/opsway-io/backend/internal/report"
 	alertingController "github.com/opsway-io/backend/internal/rest/controllers/alerting"
@@ -45,6 +46,7 @@ import (
 	platformController "github.com/opsway-io/backend/internal/rest/controllers/platform"
 	"github.com/opsway-io/backend/internal/rest/controllers/prober"
 	"github.com/opsway-io/backend/internal/rest/controllers/prometheus"
+	pushController "github.com/opsway-io/backend/internal/rest/controllers/push"
 	"github.com/opsway-io/backend/internal/rest/controllers/reports"
 	"github.com/opsway-io/backend/internal/rest/controllers/statuspages"
 	"github.com/opsway-io/backend/internal/rest/controllers/suite"
@@ -61,6 +63,11 @@ import (
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 )
+
+// Options carries optional feature configuration for Register.
+type Options struct {
+	Push pushsvc.Config
+}
 
 func Register(
 	e *echo.Echo,
@@ -92,7 +99,12 @@ func Register(
 	statusPageBaseURL string,
 	agentLLMClient llm.Client,
 	mcpGatewayCfg mcp.GatewayConfig,
+	opts ...Options,
 ) {
+	var opt Options
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
 	// Root-level RS256 JWKS discovery endpoint for all Opsway product backends
 	e.GET("/.well-known/jwks.json", func(c echo.Context) error {
 		jwks, err := authenticationService.GetJWKS(c.Request().Context())
@@ -320,6 +332,10 @@ func Register(
 
 	apikeys.Register(authRoot, logger, teamService, apiKeyService, lifecyclePublisher)
 
+	// Browser push notifications (VAPID)
+	pushService := pushsvc.NewService(db, opt.Push, logger.WithField("module", "push"))
+	pushController.Register(root, authRoot, logger, pushService)
+
 	// Platform Feature Flags & Owners
 	platformController.Register(authRoot, logger.WithField("module", "platform"), platformService)
 
@@ -386,4 +402,5 @@ func Register(
 	suiteHandlers.DataPlaneRouter = dataPlaneService
 	suiteHandlers.BYOCTokenMinter = mintBYOCTeamToken
 	suiteHandlers.AgentsURL = mcpGatewayCfg.AgentsURL
+	suiteHandlers.PushService = pushService
 }
