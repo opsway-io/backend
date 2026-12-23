@@ -205,23 +205,8 @@ func Register(
 	if mcpGatewayCfg.TracesURL != "" {
 		usageService.SetTracesConfig(mcpGatewayCfg.TracesURL, monitoringInternalKey)
 	}
-	if mcpGatewayCfg.IncidentsURL != "" {
-		usageService.SetIncidentsConfig(mcpGatewayCfg.IncidentsURL, monitoringInternalKey)
-	}
-	if mcpGatewayCfg.RunbooksURL != "" {
-		usageService.SetRunbooksConfig(mcpGatewayCfg.RunbooksURL, monitoringInternalKey)
-	}
-	if mcpGatewayCfg.ChangesURL != "" {
-		usageService.SetChangesConfig(mcpGatewayCfg.ChangesURL, monitoringInternalKey)
-	}
 	if mcpGatewayCfg.ClustersURL != "" {
 		usageService.SetClustersConfig(mcpGatewayCfg.ClustersURL, monitoringInternalKey)
-	}
-	if mcpGatewayCfg.LLMURL != "" {
-		usageService.SetLLMConfig(mcpGatewayCfg.LLMURL, monitoringInternalKey)
-	}
-	if mcpGatewayCfg.FinOpsURL != "" {
-		usageService.SetFinOpsConfig(mcpGatewayCfg.FinOpsURL, monitoringInternalKey)
 	}
 	if mcpGatewayCfg.SecurityURL != "" {
 		usageService.SetSecurityConfig(mcpGatewayCfg.SecurityURL, monitoringInternalKey)

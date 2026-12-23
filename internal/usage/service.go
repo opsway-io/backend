@@ -102,37 +102,6 @@ type TracesUsage struct {
 	ActiveServices int64                    `json:"activeServices"`
 }
 
-type IncidentsUsage struct {
-	Tier               entities.EntitlementTier `json:"tier"`
-	Enabled            bool                     `json:"enabled"`
-	Quotas             []QuotaItem              `json:"quotas"`
-	IncidentsTotal     int64                    `json:"incidentsTotal"`
-	OpenIncidents      int64                    `json:"openIncidents"`
-	Schedules          int64                    `json:"schedules"`
-	EscalationPolicies int64                    `json:"escalationPolicies"`
-	Postmortems        int64                    `json:"postmortems"`
-}
-
-type RunbooksUsage struct {
-	Tier                entities.EntitlementTier `json:"tier"`
-	Enabled             bool                     `json:"enabled"`
-	Quotas              []QuotaItem              `json:"quotas"`
-	RunbooksTotal       int64                    `json:"runbooksTotal"`
-	ExecutionsTotal     int64                    `json:"executionsTotal"`
-	PendingApprovals    int64                    `json:"pendingApprovals"`
-	SucceededExecutions int64                    `json:"succeededExecutions"`
-}
-
-type ChangesUsage struct {
-	Tier              entities.EntitlementTier `json:"tier"`
-	Enabled           bool                     `json:"enabled"`
-	Quotas            []QuotaItem              `json:"quotas"`
-	ChangesTotal      int64                    `json:"changesTotal"`
-	ProductionDeploys int64                    `json:"productionDeploys"`
-	HighRiskChanges   int64                    `json:"highRiskChanges"`
-	Rollbacks         int64                    `json:"rollbacks"`
-}
-
 type ClustersUsage struct {
 	Tier       entities.EntitlementTier `json:"tier"`
 	Enabled    bool                     `json:"enabled"`
@@ -141,23 +110,6 @@ type ClustersUsage struct {
 	Nodes      int64                    `json:"nodes"`
 	Pods       int64                    `json:"pods"`
 	OpenIssues int64                    `json:"openIssues"`
-}
-
-type LLMUsage struct {
-	Tier     entities.EntitlementTier `json:"tier"`
-	Enabled  bool                     `json:"enabled"`
-	Quotas   []QuotaItem              `json:"quotas"`
-	Requests int64                    `json:"requests"`
-	Tokens   int64                    `json:"tokens"`
-	Policies int64                    `json:"policies"`
-}
-
-type FinOpsUsage struct {
-	Tier            entities.EntitlementTier `json:"tier"`
-	Enabled         bool                     `json:"enabled"`
-	Quotas          []QuotaItem              `json:"quotas"`
-	TrackedServices int64                    `json:"trackedServices"`
-	OpenAnomalies   int64                    `json:"openAnomalies"`
 }
 
 type SecurityUsage struct {
@@ -175,12 +127,7 @@ type ProductsUsage struct {
 	ManagedAgent ManagedAgentUsage `json:"managedAgent"`
 	Pantomath    PantomathUsage    `json:"pantomath"`
 	Traces       TracesUsage       `json:"traces"`
-	Incidents    IncidentsUsage    `json:"incidents"`
-	Runbooks     RunbooksUsage     `json:"runbooks"`
-	Changes      ChangesUsage      `json:"changes"`
 	Clusters     ClustersUsage     `json:"clusters"`
-	LLM          LLMUsage          `json:"llm"`
-	FinOps       FinOpsUsage       `json:"finops"`
 	Security     SecurityUsage     `json:"security"`
 }
 
@@ -314,12 +261,7 @@ type Service interface {
 	SetMonitoringConfig(monitoringURL, internalKey string)
 	SetAgentsConfig(agentsURL, internalKey string)
 	SetTracesConfig(tracesURL, internalKey string)
-	SetIncidentsConfig(incidentsURL, internalKey string)
-	SetRunbooksConfig(runbooksURL, internalKey string)
-	SetChangesConfig(changesURL, internalKey string)
 	SetClustersConfig(clustersURL, internalKey string)
-	SetLLMConfig(llmURL, internalKey string)
-	SetFinOpsConfig(finopsURL, internalKey string)
 	SetSecurityConfig(securityURL, internalKey string)
 	GetTeamUsage(ctx context.Context, teamID uint, from, to time.Time) (*TeamUsageResponse, error)
 	IncrementCounter(ctx context.Context, teamID uint, product entities.ProductSlug, metricKey string, delta int64) error
@@ -341,18 +283,8 @@ type serviceImpl struct {
 	agentsInternalKey     string
 	tracesURL             string
 	tracesInternalKey     string
-	incidentsURL          string
-	incidentsInternalKey  string
-	runbooksURL           string
-	runbooksInternalKey   string
-	changesURL            string
-	changesInternalKey    string
 	clustersURL           string
 	clustersInternalKey   string
-	llmURL                string
-	llmInternalKey        string
-	finopsURL             string
-	finopsInternalKey     string
 	securityURL           string
 	securityInternalKey   string
 	logSearchURL          string
@@ -402,34 +334,9 @@ func (s *serviceImpl) SetTracesConfig(tracesURL, internalKey string) {
 	s.tracesInternalKey = strings.TrimSpace(internalKey)
 }
 
-func (s *serviceImpl) SetIncidentsConfig(incidentsURL, internalKey string) {
-	s.incidentsURL = strings.TrimRight(strings.TrimSpace(incidentsURL), "/")
-	s.incidentsInternalKey = strings.TrimSpace(internalKey)
-}
-
-func (s *serviceImpl) SetRunbooksConfig(runbooksURL, internalKey string) {
-	s.runbooksURL = strings.TrimRight(strings.TrimSpace(runbooksURL), "/")
-	s.runbooksInternalKey = strings.TrimSpace(internalKey)
-}
-
-func (s *serviceImpl) SetChangesConfig(changesURL, internalKey string) {
-	s.changesURL = strings.TrimRight(strings.TrimSpace(changesURL), "/")
-	s.changesInternalKey = strings.TrimSpace(internalKey)
-}
-
 func (s *serviceImpl) SetClustersConfig(clustersURL, internalKey string) {
 	s.clustersURL = strings.TrimRight(strings.TrimSpace(clustersURL), "/")
 	s.clustersInternalKey = strings.TrimSpace(internalKey)
-}
-
-func (s *serviceImpl) SetLLMConfig(llmURL, internalKey string) {
-	s.llmURL = strings.TrimRight(strings.TrimSpace(llmURL), "/")
-	s.llmInternalKey = strings.TrimSpace(internalKey)
-}
-
-func (s *serviceImpl) SetFinOpsConfig(finopsURL, internalKey string) {
-	s.finopsURL = strings.TrimRight(strings.TrimSpace(finopsURL), "/")
-	s.finopsInternalKey = strings.TrimSpace(internalKey)
 }
 
 func (s *serviceImpl) SetSecurityConfig(securityURL, internalKey string) {
@@ -472,135 +379,6 @@ func (s *serviceImpl) fetchProductUsage(ctx context.Context, productName, baseUR
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s usage endpoint returned status %d", productName, resp.StatusCode)
-	}
-	var snap hubsdk.ProductUsageSnapshot
-	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		return nil, err
-	}
-	return &snap, nil
-}
-
-func (s *serviceImpl) fetchChangesUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
-	if s.changesURL == "" {
-		return nil, nil
-	}
-	client := s.monitoringHTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 3 * time.Second}
-	}
-	q := url.Values{}
-	q.Set("tenant", fmt.Sprintf("team_%d", teamID))
-	q.Set("from", from.UTC().Format(time.RFC3339))
-	q.Set("to", to.UTC().Format(time.RFC3339))
-	endpoint := fmt.Sprintf("%s/v1/internal/usage?%s", s.changesURL, q.Encode())
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	internalKey := s.changesInternalKey
-	if internalKey == "" {
-		internalKey = s.monitoringInternalKey
-	}
-	if internalKey == "" {
-		internalKey = s.logSearchAgentKey
-	}
-	if internalKey != "" {
-		req.Header.Set("Authorization", "Bearer "+internalKey)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("changes usage endpoint returned status %d", resp.StatusCode)
-	}
-	var snap hubsdk.ProductUsageSnapshot
-	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		return nil, err
-	}
-	return &snap, nil
-}
-
-func (s *serviceImpl) fetchRunbooksUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
-	if s.runbooksURL == "" {
-		return nil, nil
-	}
-	client := s.monitoringHTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 3 * time.Second}
-	}
-	q := url.Values{}
-	q.Set("tenant", fmt.Sprintf("team_%d", teamID))
-	q.Set("from", from.UTC().Format(time.RFC3339))
-	q.Set("to", to.UTC().Format(time.RFC3339))
-	endpoint := fmt.Sprintf("%s/v1/internal/usage?%s", s.runbooksURL, q.Encode())
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	internalKey := s.runbooksInternalKey
-	if internalKey == "" {
-		internalKey = s.monitoringInternalKey
-	}
-	if internalKey == "" {
-		internalKey = s.logSearchAgentKey
-	}
-	if internalKey != "" {
-		req.Header.Set("Authorization", "Bearer "+internalKey)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("runbooks usage endpoint returned status %d", resp.StatusCode)
-	}
-	var snap hubsdk.ProductUsageSnapshot
-	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		return nil, err
-	}
-	return &snap, nil
-}
-
-func (s *serviceImpl) fetchIncidentsUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
-	if s.incidentsURL == "" {
-		return nil, nil
-	}
-	client := s.monitoringHTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 3 * time.Second}
-	}
-	q := url.Values{}
-	q.Set("tenant", fmt.Sprintf("team_%d", teamID))
-	q.Set("from", from.UTC().Format(time.RFC3339))
-	q.Set("to", to.UTC().Format(time.RFC3339))
-	endpoint := fmt.Sprintf("%s/v1/internal/usage?%s", s.incidentsURL, q.Encode())
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	internalKey := s.incidentsInternalKey
-	if internalKey == "" {
-		internalKey = s.monitoringInternalKey
-	}
-	if internalKey == "" {
-		internalKey = s.logSearchAgentKey
-	}
-	if internalKey != "" {
-		req.Header.Set("Authorization", "Bearer "+internalKey)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("incidents usage endpoint returned status %d", resp.StatusCode)
 	}
 	var snap hubsdk.ProductUsageSnapshot
 	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
@@ -1708,61 +1486,6 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	}
 	tracesQuota := buildQuotaItem("spans", "Monthly Spans", float64(tracesSpans), tracesLimit, "spans", nil)
 
-	incEnt := getEnt(entities.ProductIncidents)
-	var incTotal, incOpen, incSchedules, incPolicies, incPostmortems int64
-	incSnap, incErr := s.fetchIncidentsUsage(ctx, teamID, from, to)
-	if incErr != nil {
-		upstreamErrors[entities.ProductIncidents] = true
-	}
-	if incSnap != nil && incErr == nil {
-		incTotal = incSnap.Stats["incidents"]
-		incOpen = incSnap.Stats["openIncidents"]
-		incSchedules = incSnap.Stats["schedules"]
-		incPolicies = incSnap.Stats["escalationPolicies"]
-		incPostmortems = incSnap.Stats["postmortems"]
-	}
-	incLimit := float64(entities.DefaultMonthlyQuota(entities.ProductIncidents, incEnt.Tier))
-	if incEnt.MonthlyQuota != 0 {
-		incLimit = float64(incEnt.MonthlyQuota)
-	}
-	incQuota := buildQuotaItem("incidents", "Monthly Incidents", float64(incTotal), incLimit, "incidents", nil)
-
-	rbEnt := getEnt(entities.ProductRunbooks)
-	var rbTotal, rbExecs, rbPending, rbSucceeded int64
-	rbSnap, rbErr := s.fetchRunbooksUsage(ctx, teamID, from, to)
-	if rbErr != nil {
-		upstreamErrors[entities.ProductRunbooks] = true
-	}
-	if rbSnap != nil && rbErr == nil {
-		rbTotal = rbSnap.Stats["runbooks"]
-		rbExecs = rbSnap.Stats["executions"]
-		rbPending = rbSnap.Stats["pendingApprovals"]
-		rbSucceeded = rbSnap.Stats["succeededExecutions"]
-	}
-	rbLimit := float64(entities.DefaultMonthlyQuota(entities.ProductRunbooks, rbEnt.Tier))
-	if rbEnt.MonthlyQuota != 0 {
-		rbLimit = float64(rbEnt.MonthlyQuota)
-	}
-	rbQuota := buildQuotaItem("executions", "Monthly Executions", float64(rbExecs), rbLimit, "executions", nil)
-
-	chEnt := getEnt(entities.ProductChanges)
-	var chTotal, chProd, chHighRisk, chRollbacks int64
-	chSnap, chErr := s.fetchChangesUsage(ctx, teamID, from, to)
-	if chErr != nil {
-		upstreamErrors[entities.ProductChanges] = true
-	}
-	if chSnap != nil && chErr == nil {
-		chTotal = chSnap.Stats["changes"]
-		chProd = chSnap.Stats["productionDeploys"]
-		chHighRisk = chSnap.Stats["highRiskChanges"]
-		chRollbacks = chSnap.Stats["rollbacks"]
-	}
-	chLimit := float64(entities.DefaultMonthlyQuota(entities.ProductChanges, chEnt.Tier))
-	if chEnt.MonthlyQuota != 0 {
-		chLimit = float64(chEnt.MonthlyQuota)
-	}
-	chQuota := buildQuotaItem("changes", "Monthly Changes", float64(chTotal), chLimit, "changes", nil)
-
 	clEnt := getEnt(entities.ProductClusters)
 	var clClusters, clNodes, clPods, clOpenIssues int64
 	if clSnap, clErr := s.fetchProductUsage(ctx, "clusters", s.clustersURL, s.clustersInternalKey, teamID, from, to); clErr != nil {
@@ -1778,35 +1501,6 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 		clLimit = float64(clEnt.MonthlyQuota)
 	}
 	clQuota := buildQuotaItem("nodes", "Kubernetes Nodes", float64(clNodes), clLimit, "nodes", nil)
-
-	llmEnt := getEnt(entities.ProductLLM)
-	var llmReqs, llmTokens, llmPolicies int64
-	if llmSnap, llmErr := s.fetchProductUsage(ctx, "llm", s.llmURL, s.llmInternalKey, teamID, from, to); llmErr != nil {
-		upstreamErrors[entities.ProductLLM] = true
-	} else if llmSnap != nil {
-		llmReqs = llmSnap.Stats["requests"]
-		llmTokens = llmSnap.Stats["tokens"]
-		llmPolicies = llmSnap.Stats["policies"]
-	}
-	llmLimit := float64(entities.DefaultMonthlyQuota(entities.ProductLLM, llmEnt.Tier))
-	if llmEnt.MonthlyQuota != 0 {
-		llmLimit = float64(llmEnt.MonthlyQuota)
-	}
-	llmQuota := buildQuotaItem("requests", "Monthly LLM Requests", float64(llmReqs), llmLimit, "requests", nil)
-
-	finEnt := getEnt(entities.ProductFinOps)
-	var finServices, finAnomalies int64
-	if finSnap, finErr := s.fetchProductUsage(ctx, "finops", s.finopsURL, s.finopsInternalKey, teamID, from, to); finErr != nil {
-		upstreamErrors[entities.ProductFinOps] = true
-	} else if finSnap != nil {
-		finServices = finSnap.Stats["trackedServices"]
-		finAnomalies = finSnap.Stats["openAnomalies"]
-	}
-	finLimit := float64(entities.DefaultMonthlyQuota(entities.ProductFinOps, finEnt.Tier))
-	if finEnt.MonthlyQuota != 0 {
-		finLimit = float64(finEnt.MonthlyQuota)
-	}
-	finQuota := buildQuotaItem("services", "Tracked Services", float64(finServices), finLimit, "services", nil)
 
 	secEnt := getEnt(entities.ProductSecurity)
 	var secFindings, secOpen, secCritReachable int64
@@ -1828,12 +1522,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 		entities.IsPaidTier(agentEnt.Tier) ||
 		entities.IsPaidTier(pantoEnt.Tier) ||
 		entities.IsPaidTier(tracesEnt.Tier) ||
-		entities.IsPaidTier(incEnt.Tier) ||
-		entities.IsPaidTier(rbEnt.Tier) ||
-		entities.IsPaidTier(chEnt.Tier) ||
 		entities.IsPaidTier(clEnt.Tier) ||
-		entities.IsPaidTier(llmEnt.Tier) ||
-		entities.IsPaidTier(finEnt.Tier) ||
 		entities.IsPaidTier(secEnt.Tier) ||
 		entities.IsPaidTier(entities.NormalizeTier(string(team.PaymentPlan)))
 	if platEnt, ok := entMap[entities.ProductPlatform]; ok && entities.IsPaidTier(platEnt.Tier) && platEnt.Enabled {
@@ -1994,34 +1683,6 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 				ErrorSpans:     tracesErrors,
 				ActiveServices: tracesServices,
 			},
-			Incidents: IncidentsUsage{
-				Tier:               incEnt.Tier,
-				Enabled:            incEnt.Enabled,
-				Quotas:             []QuotaItem{incQuota},
-				IncidentsTotal:     incTotal,
-				OpenIncidents:      incOpen,
-				Schedules:          incSchedules,
-				EscalationPolicies: incPolicies,
-				Postmortems:        incPostmortems,
-			},
-			Runbooks: RunbooksUsage{
-				Tier:                rbEnt.Tier,
-				Enabled:             rbEnt.Enabled,
-				Quotas:              []QuotaItem{rbQuota},
-				RunbooksTotal:       rbTotal,
-				ExecutionsTotal:     rbExecs,
-				PendingApprovals:    rbPending,
-				SucceededExecutions: rbSucceeded,
-			},
-			Changes: ChangesUsage{
-				Tier:              chEnt.Tier,
-				Enabled:           chEnt.Enabled,
-				Quotas:            []QuotaItem{chQuota},
-				ChangesTotal:      chTotal,
-				ProductionDeploys: chProd,
-				HighRiskChanges:   chHighRisk,
-				Rollbacks:         chRollbacks,
-			},
 			Clusters: ClustersUsage{
 				Tier:       clEnt.Tier,
 				Enabled:    clEnt.Enabled,
@@ -2030,21 +1691,6 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 				Nodes:      clNodes,
 				Pods:       clPods,
 				OpenIssues: clOpenIssues,
-			},
-			LLM: LLMUsage{
-				Tier:     llmEnt.Tier,
-				Enabled:  llmEnt.Enabled,
-				Quotas:   []QuotaItem{llmQuota},
-				Requests: llmReqs,
-				Tokens:   llmTokens,
-				Policies: llmPolicies,
-			},
-			FinOps: FinOpsUsage{
-				Tier:            finEnt.Tier,
-				Enabled:         finEnt.Enabled,
-				Quotas:          []QuotaItem{finQuota},
-				TrackedServices: finServices,
-				OpenAnomalies:   finAnomalies,
 			},
 			Security: SecurityUsage{
 				Tier:              secEnt.Tier,

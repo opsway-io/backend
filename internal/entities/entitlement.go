@@ -13,12 +13,7 @@ const (
 	ProductPantomath    ProductSlug = "pantomath"
 	ProductManagedAgent ProductSlug = "managed_agent"
 	ProductTraces       ProductSlug = "traces"
-	ProductIncidents    ProductSlug = "incidents"
-	ProductRunbooks     ProductSlug = "runbooks"
-	ProductChanges      ProductSlug = "changes"
 	ProductClusters     ProductSlug = "clusters"
-	ProductLLM          ProductSlug = "llm"
-	ProductFinOps       ProductSlug = "finops"
 	ProductSecurity     ProductSlug = "security"
 	ProductSchedule     ProductSlug = "schedule"
 	ProductPlatform     ProductSlug = "platform"
@@ -291,33 +286,6 @@ func DefaultMonthlyQuota(product ProductSlug, tier EntitlementTier) int {
 		case EntitlementTierScale:
 			return 100000000 // 100M spans / month (Managed SaaS; unlimited on BYOC)
 		}
-	case ProductIncidents:
-		switch norm {
-		case EntitlementTierFree:
-			return 25 // 25 incidents / month
-		case EntitlementTierPro:
-			return 250 // 250 incidents / month
-		case EntitlementTierScale:
-			return -1 // unlimited incidents
-		}
-	case ProductRunbooks:
-		switch norm {
-		case EntitlementTierFree:
-			return 25 // 25 runbook executions / month
-		case EntitlementTierPro:
-			return 500 // 500 runbook executions / month
-		case EntitlementTierScale:
-			return -1 // unlimited executions
-		}
-	case ProductChanges:
-		switch norm {
-		case EntitlementTierFree:
-			return 100 // 100 change events / month
-		case EntitlementTierPro:
-			return 2500 // 2,500 change events / month
-		case EntitlementTierScale:
-			return -1 // unlimited changes
-		}
 	case ProductClusters:
 		switch norm {
 		case EntitlementTierFree:
@@ -326,24 +294,6 @@ func DefaultMonthlyQuota(product ProductSlug, tier EntitlementTier) int {
 			return 50 // 50 Kubernetes nodes
 		case EntitlementTierScale:
 			return -1 // unlimited nodes
-		}
-	case ProductLLM:
-		switch norm {
-		case EntitlementTierFree:
-			return 10000 // 10k LLM requests / month
-		case EntitlementTierPro:
-			return 500000 // 500k LLM requests / month
-		case EntitlementTierScale:
-			return -1 // unlimited requests
-		}
-	case ProductFinOps:
-		switch norm {
-		case EntitlementTierFree:
-			return 10 // 10 tracked services
-		case EntitlementTierPro:
-			return 150 // 150 tracked services
-		case EntitlementTierScale:
-			return -1 // unlimited services
 		}
 	case ProductSecurity:
 		switch norm {

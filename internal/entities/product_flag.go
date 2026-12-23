@@ -41,12 +41,7 @@ func AllProducts() []ProductSlug {
 		ProductManagedAgent,
 		ProductPantomath,
 		ProductTraces,
-		ProductIncidents,
-		ProductRunbooks,
-		ProductChanges,
 		ProductClusters,
-		ProductLLM,
-		ProductFinOps,
 		ProductSecurity,
 	}
 }

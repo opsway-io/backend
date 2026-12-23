@@ -60,12 +60,7 @@ type Config struct {
 	Pantomath      PantomathConfig                       `mapstructure:"pantomath"`
 	Agents         AgentsServiceConfig                   `mapstructure:"agents"`
 	Traces         TracesServiceConfig                   `mapstructure:"traces"`
-	Incidents      IncidentsServiceConfig                `mapstructure:"incidents"`
-	Runbooks       RunbooksServiceConfig                 `mapstructure:"runbooks"`
-	Changes        ChangesServiceConfig                  `mapstructure:"changes"`
 	Clusters       ClustersServiceConfig                 `mapstructure:"clusters"`
-	LLM            LLMServiceConfig                      `mapstructure:"llm"`
-	FinOps         FinOpsServiceConfig                   `mapstructure:"finops"`
 	Security       SecurityServiceConfig                 `mapstructure:"security"`
 	Agent          AgentRunnerConfig                     `mapstructure:"agent"`
 	Platform       PlatformConfig                        `mapstructure:"platform"`
@@ -122,33 +117,8 @@ type TracesServiceConfig struct {
 	URL string `mapstructure:"url" default:""`
 }
 
-// IncidentsServiceConfig points Hub at the standalone On-Call & Incident Response product (opsway_incidents).
-type IncidentsServiceConfig struct {
-	URL string `mapstructure:"url" default:""`
-}
-
-// RunbooksServiceConfig points Hub at the standalone Executable Runbooks product (opsway_runbooks).
-type RunbooksServiceConfig struct {
-	URL string `mapstructure:"url" default:""`
-}
-
-// ChangesServiceConfig points Hub at the standalone Change Intelligence product (opsway_changes).
-type ChangesServiceConfig struct {
-	URL string `mapstructure:"url" default:""`
-}
-
 // ClustersServiceConfig points Hub at the standalone Kubernetes & Cluster Insights product (opsway_clusters).
 type ClustersServiceConfig struct {
-	URL string `mapstructure:"url" default:""`
-}
-
-// LLMServiceConfig points Hub at the standalone AI Gateway & LLM Observability product (opsway_llm).
-type LLMServiceConfig struct {
-	URL string `mapstructure:"url" default:""`
-}
-
-// FinOpsServiceConfig points Hub at the standalone Cloud & Kubernetes FinOps product (opsway_finops).
-type FinOpsServiceConfig struct {
 	URL string `mapstructure:"url" default:""`
 }
 
