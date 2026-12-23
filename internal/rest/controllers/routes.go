@@ -13,6 +13,7 @@ import (
 	"github.com/opsway-io/backend/internal/billing"
 	"github.com/opsway-io/backend/internal/catalog"
 	"github.com/opsway-io/backend/internal/changelog"
+	changesPkg "github.com/opsway-io/backend/internal/changes"
 	"github.com/opsway-io/backend/internal/check"
 	"github.com/opsway-io/backend/internal/dataplane"
 	"github.com/opsway-io/backend/internal/entitlement"
@@ -35,6 +36,7 @@ import (
 	"github.com/opsway-io/backend/internal/rest/controllers/apikeys"
 	"github.com/opsway-io/backend/internal/rest/controllers/authentication"
 	"github.com/opsway-io/backend/internal/rest/controllers/changelogs"
+	changesController "github.com/opsway-io/backend/internal/rest/controllers/changes"
 	"github.com/opsway-io/backend/internal/rest/controllers/dataplanes"
 	"github.com/opsway-io/backend/internal/rest/controllers/healthz"
 	heartbeatsController "github.com/opsway-io/backend/internal/rest/controllers/heartbeats"
@@ -170,6 +172,8 @@ func Register(
 	dataPlaneService := dataplane.NewService(db, logger)
 	mcpGateway.SetDataPlaneRouter(dataPlaneService)
 	mcpGateway.SetTokenMinter(mintBYOCTeamToken)
+	changesService := changesPkg.NewService(db)
+	mcpGateway.SetChangesService(changesService)
 	if agentLLMClient == nil {
 		agentLLMClient = llm.NewClient("", "", "")
 	}
@@ -319,6 +323,9 @@ func Register(
 	// API Keys
 
 	apikeys.Register(authRoot, logger, teamService, apiKeyService, lifecyclePublisher)
+
+	// Change tracking (deploys, Flux syncs, config changes)
+	changesController.Register(root, authRoot, logger, teamService, changesService, apiKeyService)
 
 	// Platform Feature Flags & Owners
 	platformController.Register(authRoot, logger.WithField("module", "platform"), platformService)
