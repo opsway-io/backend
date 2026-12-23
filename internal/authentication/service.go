@@ -45,6 +45,15 @@ type Config struct {
 	Audience         string        `mapstructure:"audience"`
 	CookieDomain     string        `mapstructure:"cookie_domain"`
 	CookieSecure     bool          `mapstructure:"cookie_secure" default:"false"`
+	Passkeys         PasskeyConfig `mapstructure:"passkeys"`
+}
+
+// PasskeyConfig sets the WebAuthn relying party. Passkeys are off without an
+// RP ID and at least one origin.
+type PasskeyConfig struct {
+	RPID          string   `mapstructure:"rp_id"`
+	RPDisplayName string   `mapstructure:"rp_display_name"`
+	RPOrigins     []string `mapstructure:"rp_origins"`
 }
 
 type ServiceImpl struct {

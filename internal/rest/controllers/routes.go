@@ -29,6 +29,7 @@ import (
 	"github.com/opsway-io/backend/internal/mfa"
 	"github.com/opsway-io/backend/internal/monitor"
 	"github.com/opsway-io/backend/internal/notification/email"
+	"github.com/opsway-io/backend/internal/passkey"
 	"github.com/opsway-io/backend/internal/platform"
 	proberService "github.com/opsway-io/backend/internal/prober"
 	"github.com/opsway-io/backend/internal/report"
@@ -296,6 +297,13 @@ func Register(
 		}
 	}
 	authentication.Register(root, authRoot, logger, cookieService, oAuthConfig, authConfig, authenticationService, teamService, userService, entitlementService, platformService, mfaService)
+	if authConfig != nil {
+		if svc, err := passkey.NewService(db, redisClient, passkey.Config(authConfig.Passkeys), authConfig.Secret); err == nil {
+			authentication.RegisterPasskeys(root, authRoot, logger, cookieService, authenticationService, teamService, userService, svc)
+		} else {
+			logger.WithError(err).Info("passkeys disabled")
+		}
+	}
 
 	// Users
 
