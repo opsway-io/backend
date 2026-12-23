@@ -529,3 +529,9 @@ func NewService(t interface {
 
 	return mock
 }
+
+// AddUser provides a mock function with given fields: ctx, teamID, userID, role
+func (_m *Service) AddUser(ctx context.Context, teamID uint, userID uint, role entities.TeamRole) error {
+	ret := _m.Called(ctx, teamID, userID, role)
+	return ret.Error(0)
+}

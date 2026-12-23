@@ -51,6 +51,13 @@ func (h *Handlers) GetOAuthCallback(c hs.BaseContext) error {
 		return c.Redirect(http.StatusTemporaryRedirect, h.OAuthConfig.FailureURL)
 	}
 
+	if h.LoginPolicy != nil {
+		if err := h.LoginPolicy.CheckLogin(c.Request().Context(), user); err != nil {
+			c.Log.WithError(err).Info("social sign-in refused by policy")
+			return c.Redirect(http.StatusTemporaryRedirect, h.OAuthConfig.FailureURL+"?error=sso_required")
+		}
+	}
+
 	if h.MFAService != nil {
 		on, err := h.MFAService.IsEnabled(c.Request().Context(), user.ID)
 		if err != nil {

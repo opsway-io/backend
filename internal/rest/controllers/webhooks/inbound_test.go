@@ -53,6 +53,9 @@ func (m *mockTeamService) UpdateTeam(ctx context.Context, t *entities.Team) erro
 func (m *mockTeamService) RemoveUser(ctx context.Context, teamID, userID uint) error {
 	return nil
 }
+func (m *mockTeamService) AddUser(ctx context.Context, teamID, userID uint, role entities.TeamRole) error {
+	return nil
+}
 func (m *mockTeamService) UpdateDisplayName(ctx context.Context, teamID uint, displayName string) error {
 	return nil
 }
