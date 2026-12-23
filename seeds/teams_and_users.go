@@ -101,12 +101,7 @@ func TeamsAndUsers(db *gorm.DB) {
 		entities.ProductPantomath,
 		entities.ProductManagedAgent,
 		entities.ProductTraces,
-		entities.ProductIncidents,
-		entities.ProductRunbooks,
-		entities.ProductChanges,
 		entities.ProductClusters,
-		entities.ProductLLM,
-		entities.ProductFinOps,
 		entities.ProductSecurity,
 	} {
 		var ent entities.TeamEntitlement

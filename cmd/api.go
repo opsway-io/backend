@@ -348,12 +348,7 @@ func runAPI(cmd *cobra.Command, args []string) {
 		PantomathEnabled:   conf.Pantomath.Enabled,
 		AgentsURL:          conf.Agents.URL,
 		TracesURL:          conf.Traces.URL,
-		IncidentsURL:       conf.Incidents.URL,
-		RunbooksURL:        conf.Runbooks.URL,
-		ChangesURL:         conf.Changes.URL,
 		ClustersURL:        conf.Clusters.URL,
-		LLMURL:             conf.LLM.URL,
-		FinOpsURL:          conf.FinOps.URL,
 		SecurityURL:        conf.Security.URL,
 	}
 

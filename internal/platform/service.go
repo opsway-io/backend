@@ -88,18 +88,8 @@ func defaultDescription(p entities.ProductSlug) string {
 		return "Pantomath service intelligence and deployment tracking"
 	case entities.ProductTraces:
 		return "OpenTelemetry distributed tracing, span waterfalls, and service dependency maps"
-	case entities.ProductIncidents:
-		return "On-call rotation schedules, escalation policies, incident timelines, and AI-assisted blameless postmortems"
-	case entities.ProductRunbooks:
-		return "Versioned executable remediation runbooks with approval gates, dry-run checks, and BYOC execution"
-	case entities.ProductChanges:
-		return "Unified deployment & release timeline with pre-deploy risk scoring, blast-radius tracking, and RCA correlation"
 	case entities.ProductClusters:
 		return "Multi-cluster Kubernetes health, workload crash/OOM/DiskPressure detection, and Flux/ArgoCD GitOps drift insights"
-	case entities.ProductLLM:
-		return "AI Gateway & LLM observability for token/cost governance, latency tracking, fallback routing, and PII redaction"
-	case entities.ProductFinOps:
-		return "Cloud, Kubernetes, and LLM cost allocation with spend spike anomaly detection and rightsizing recommendations"
 	case entities.ProductSecurity:
 		return "Runtime-aware CVE prioritization, secret leak & K8s misconfiguration posture scoring, and automated remediation"
 	default:

@@ -96,23 +96,8 @@ agents:
 traces:
   url: "http://traces:8080"
 
-incidents:
-  url: "http://incidents:8080"
-
-runbooks:
-  url: "http://runbooks:8080"
-
-changes:
-  url: "http://changes:8080"
-
 clusters:
   url: "http://clusters:8080"
-
-llm:
-  url: "http://llm:8080"
-
-finops:
-  url: "http://finops:8080"
 
 security:
   url: "http://security:8080"
