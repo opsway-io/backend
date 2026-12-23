@@ -10,6 +10,7 @@ import (
 	"github.com/markbates/goth/providers/google"
 	"github.com/opsway-io/backend/internal/authentication"
 	"github.com/opsway-io/backend/internal/entitlement"
+	"github.com/opsway-io/backend/internal/mfa"
 	"github.com/opsway-io/backend/internal/platform"
 	"github.com/opsway-io/backend/internal/rest/handlers"
 	"github.com/opsway-io/backend/internal/rest/helpers"
@@ -26,6 +27,7 @@ type Handlers struct {
 	UserService           user.Service
 	EntitlementService    entitlement.Service
 	PlatformService       platform.Service
+	MFAService            mfa.Service
 	OAuthConfig           *OAuthConfig
 	AuthConfig            *authentication.Config
 }
@@ -42,6 +44,7 @@ func Register(
 	userService user.Service,
 	entitlementService entitlement.Service,
 	platformService platform.Service,
+	mfaService ...mfa.Service,
 ) {
 	h := &Handlers{
 		CookieService:         cookieService,
@@ -53,6 +56,9 @@ func Register(
 		EntitlementService:    entitlementService,
 		PlatformService:       platformService,
 	}
+	if len(mfaService) > 0 {
+		h.MFAService = mfaService[0]
+	}
 
 	BaseHandler := handlers.BaseHandlerFactory(logger)
 	AuthHandler := handlers.AuthenticatedHandlerFactory(logger)
@@ -63,6 +69,10 @@ func Register(
 		authRoot.GET("/auth/me", AuthHandler(h.GetAuthMe))
 		authRoot.POST("/auth/active-team", AuthHandler(h.PostActiveTeam))
 		authRoot.POST("/auth/product-session", AuthHandler(h.PostProductSession))
+		authRoot.GET("/auth/2fa", AuthHandler(h.GetMFAStatus))
+		authRoot.POST("/auth/2fa/setup", AuthHandler(h.PostMFASetup))
+		authRoot.POST("/auth/2fa/enable", AuthHandler(h.PostMFAEnable))
+		authRoot.POST("/auth/2fa/disable", AuthHandler(h.PostMFADisable))
 	}
 
 	authGroup := e.Group("/auth")
@@ -80,6 +90,7 @@ func Register(
 	}))
 
 	authGroup.POST("/login", BaseHandler(h.PostLogin))
+	authGroup.POST("/login/2fa", BaseHandler(h.PostLogin2FA))
 	authGroup.POST("/register", BaseHandler(h.PostRegister))
 	authGroup.POST("/logout", BaseHandler(h.PostLogout))
 	authGroup.POST("/refresh", BaseHandler(h.PostRefreshToken))

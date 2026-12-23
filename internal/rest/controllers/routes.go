@@ -26,6 +26,7 @@ import (
 	"github.com/opsway-io/backend/internal/llm"
 	"github.com/opsway-io/backend/internal/maintenance"
 	"github.com/opsway-io/backend/internal/mcp"
+	"github.com/opsway-io/backend/internal/mfa"
 	"github.com/opsway-io/backend/internal/monitor"
 	"github.com/opsway-io/backend/internal/notification/email"
 	"github.com/opsway-io/backend/internal/platform"
@@ -286,7 +287,15 @@ func Register(
 
 	// Authentication
 
-	authentication.Register(root, authRoot, logger, cookieService, oAuthConfig, authConfig, authenticationService, teamService, userService, entitlementService, platformService)
+	var mfaService mfa.Service
+	if authConfig != nil {
+		if svc, err := mfa.NewService(db, redisClient, authConfig.Secret); err == nil {
+			mfaService = svc
+		} else {
+			logger.WithError(err).Warn("two-factor authentication disabled")
+		}
+	}
+	authentication.Register(root, authRoot, logger, cookieService, oAuthConfig, authConfig, authenticationService, teamService, userService, entitlementService, platformService, mfaService)
 
 	// Users
 

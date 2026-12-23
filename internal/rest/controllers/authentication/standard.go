@@ -74,28 +74,23 @@ func (h *Handlers) PostLogin(c hs.BaseContext) error {
 		return echo.ErrUnauthorized
 	}
 
-	accessToken, refreshToken, err := h.AuthenticationService.Generate(c.Request().Context(), u)
+	needsMFA, err := h.requiresMFA(c, u)
 	if err != nil {
-		c.Log.WithError(err).Debug("failed to generate access and refresh token for user")
-
+		c.Log.WithError(err).Error("failed to check 2fa status")
 		return echo.ErrInternalServerError
+	}
+	if needsMFA {
+		token, err := h.MFAService.NewChallenge(c.Request().Context(), u.ID)
+		if err != nil {
+			c.Log.WithError(err).Error("failed to create 2fa challenge")
+			return echo.ErrInternalServerError
+		}
+		c.Log.Info("password accepted, waiting for second factor")
+		return c.JSON(http.StatusOK, MFAChallengeResponse{MFARequired: true, MFAToken: token})
 	}
 
 	c.Log.Info("user authenticated")
-
-	h.CookieService.SetAccessToken(c, accessToken)
-	h.CookieService.SetRefreshToken(c, refreshToken)
-	if len(u.Teams) > 0 {
-		if _, hasTeam := h.CookieService.GetActiveTeamID(c); !hasTeam {
-			_ = h.CookieService.SetActiveTeamID(c, u.Teams[0].ID)
-		}
-	}
-
-	return c.JSON(http.StatusOK, newPostLoginResponse(
-		u,
-		h.UserService,
-		h.TeamService,
-	))
+	return h.startSession(c, u)
 }
 
 func newPostLoginResponse(user *entities.User, userService user.Service, teamService team.Service) PostLoginResponse {

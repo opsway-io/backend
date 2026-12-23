@@ -85,6 +85,7 @@ func runAPI(cmd *cobra.Command, args []string) {
 	db.AutoMigrate(
 		entities.User{},
 		entities.Team{},
+		entities.UserMFA{},
 		entities.Monitor{},
 		entities.MonitorSettings{},
 		entities.MonitorStep{},
