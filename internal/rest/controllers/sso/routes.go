@@ -63,7 +63,8 @@ func Register(
 		IdentifierExtractor: func(c echo.Context) (string, error) { return c.RealIP(), nil },
 	}))
 	login.POST("/discover", BaseHandler(h.PostDiscover))
-	login.GET("/start", BaseHandler(h.GetStart))
+	// POST form, so the email never appears in a URL or access log.
+	login.POST("/start", BaseHandler(h.PostStart))
 	login.GET("/callback", BaseHandler(h.GetCallback))
 
 	registerSCIM(root.Group("/scim/v2"), h)
@@ -302,8 +303,8 @@ func (h *Handlers) fail(c echo.Context, code string) error {
 	return c.Redirect(http.StatusTemporaryRedirect, target+sep+"error="+url.QueryEscape(code))
 }
 
-func (h *Handlers) GetStart(c hs.BaseContext) error {
-	email := strings.TrimSpace(c.QueryParam("email"))
+func (h *Handlers) PostStart(c hs.BaseContext) error {
+	email := strings.TrimSpace(c.FormValue("email"))
 	authURL, err := h.SSO.Start(c.Request().Context(), email)
 	if err != nil {
 		if !errors.Is(err, ssosvc.ErrNoRoute) {
