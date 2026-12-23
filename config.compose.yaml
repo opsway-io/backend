@@ -44,15 +44,6 @@ object_storage:
   region: "eu-central-1"
   public_url: "http://localhost:9000"
 
-prober:
-  concurrency: 1
-  location: "opsway-dk"
-  name: "Denmark (opsway-dk)"
-  country_code: "dk"
-  available_locations:
-    - "opsway-dk"
-    - "global"
-
 team:
   invitation_secret: supersecret
   application_url: http://localhost:5173
@@ -70,9 +61,6 @@ stripe:
 user:
   password_reset_token_ttl: 24h
   password_reset_url: "http://localhost:5173/login/reset-password"
-status_page:
-  base_url: "http://localhost:5174"
-
 forecaster:
   enabled: true
   url: "http://forecaster-api:8000/predict"

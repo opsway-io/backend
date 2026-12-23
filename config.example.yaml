@@ -47,13 +47,6 @@ team:
   invitation_secret: CHANGE_ME_TO_A_RANDOM_SECRET
   application_url: http://localhost:5173
 
-prober:
-  concurrency: 1
-  location: "global"
-  available_locations:
-    - "global"
-    - "da-west-1"
-
 stripe:
   publishable_key: pk_test_CHANGE_ME
   secret_key: sk_test_CHANGE_ME

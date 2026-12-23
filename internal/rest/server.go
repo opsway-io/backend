@@ -7,27 +7,20 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
-	"github.com/opsway-io/backend/internal/alerting"
 	"github.com/opsway-io/backend/internal/apikey"
 	auth "github.com/opsway-io/backend/internal/authentication"
 	"github.com/opsway-io/backend/internal/billing"
-	"github.com/opsway-io/backend/internal/changelog"
 	"github.com/opsway-io/backend/internal/check"
 	"github.com/opsway-io/backend/internal/escalation"
 	"github.com/opsway-io/backend/internal/event"
-	"github.com/opsway-io/backend/internal/heartbeats"
 	"github.com/opsway-io/backend/internal/incident"
 	"github.com/opsway-io/backend/internal/llm"
-	"github.com/opsway-io/backend/internal/maintenance"
 	"github.com/opsway-io/backend/internal/mcp"
 	"github.com/opsway-io/backend/internal/monitor"
 	"github.com/opsway-io/backend/internal/notification/email"
-	proberService "github.com/opsway-io/backend/internal/prober"
-	"github.com/opsway-io/backend/internal/report"
 	"github.com/opsway-io/backend/internal/rest/controllers"
 	"github.com/opsway-io/backend/internal/rest/controllers/authentication"
 	"github.com/opsway-io/backend/internal/rest/helpers"
-	"github.com/opsway-io/backend/internal/statuspage"
 	"github.com/opsway-io/backend/internal/team"
 	"github.com/opsway-io/backend/internal/user"
 	"github.com/pkg/errors"
@@ -54,25 +47,17 @@ func NewServer(
 	authenticationService auth.Service,
 	userService user.Service,
 	teamService team.Service,
-	alertingService alerting.Service,
 	monitorService monitor.Service,
 	checkService check.Service,
 	billingService billing.Service,
-	changelogService changelog.Service,
-	heartbeatService heartbeats.Service,
 	incidentService incident.Service,
-	maintenanceService maintenance.Service,
-	reportsService report.Service,
-	statusPageService statuspage.Service,
 	escalationService escalation.Service,
 	eventService event.Service,
 	apiKeyService apikey.Service,
 	emailSender email.Sender,
-	proberService proberService.Service,
 	db *gorm.DB,
 	ch *gorm.DB,
 	redisClient *redis.Client,
-	statusPageBaseURL string,
 	agentLLMClient llm.Client,
 	mcpGatewayCfg mcp.GatewayConfig,
 ) (*Server, error) {
@@ -147,25 +132,17 @@ func NewServer(
 		authenticationService,
 		userService,
 		teamService,
-		alertingService,
 		monitorService,
 		checkService,
 		billingService,
-		changelogService,
-		heartbeatService,
 		incidentService,
-		maintenanceService,
-		reportsService,
-		statusPageService,
 		escalationService,
 		eventService,
 		apiKeyService,
 		emailSender,
-		proberService,
 		db,
 		ch,
 		redisClient,
-		statusPageBaseURL,
 		agentLLMClient,
 		mcpGatewayCfg,
 	)

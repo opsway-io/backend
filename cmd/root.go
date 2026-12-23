@@ -17,7 +17,6 @@ import (
 	"github.com/opsway-io/backend/internal/connectors/redis"
 	logger_pkg "github.com/opsway-io/backend/internal/logger"
 	"github.com/opsway-io/backend/internal/notification/email"
-	"github.com/opsway-io/backend/internal/probes/http"
 	"github.com/opsway-io/backend/internal/rest"
 	"github.com/opsway-io/backend/internal/rest/controllers/authentication"
 	"github.com/opsway-io/backend/internal/storage"
@@ -33,10 +32,6 @@ import (
 
 var cfgFile string
 
-type ReportConfig struct {
-	Concurrency int `mapstructure:"concurrency" default:"5"`
-}
-
 type Config struct {
 	Log            LogConfig                             `mapstructure:"log"`
 	Postgres       postgres.Config                       `mapstructure:"postgres"`
@@ -46,14 +41,10 @@ type Config struct {
 	Authentication auth.Config                           `mapstructure:"authentication"`
 	OAuth          *authentication.OAuthConfig           `mapstructure:"oauth"`
 	ObjectStorage  storage.ObjectStorageRepositoryConfig `mapstructure:"object_storage"`
-	Prober         ProberConfig                          `mapstructure:"prober"`
-	HTTPProbe      http.Config                           `mapstructure:"http_probe"`
 	Email          email.Config                          `mapstructure:"email"`
 	Team           team.Config                           `mapstructure:"team"`
 	User           user.Config                           `mapstructure:"user"`
 	Stripe         billing.Config                        `mapstructure:"stripe"`
-	Report         ReportConfig                          `mapstructure:"report"`
-	StatusPage     StatusPageConfig                      `mapstructure:"status_page"`
 	Forecaster     ForecasterConfig                      `mapstructure:"forecaster"`
 	Monitoring     MonitoringConfig                      `mapstructure:"monitoring"`
 	LogSearch      LogSearchConfig                       `mapstructure:"log_search"`
@@ -190,10 +181,6 @@ func (c ForecasterConfig) cooldownDuration() time.Duration {
 		return time.Duration(c.AnomalyCooldownSeconds) * time.Second
 	}
 	return 15 * time.Minute
-}
-
-type StatusPageConfig struct {
-	BaseURL string `mapstructure:"base_url" default:"https://status.opsway.eu"`
 }
 
 var validate = validator.New()

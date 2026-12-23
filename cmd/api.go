@@ -7,11 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/opsway-io/backend/internal/alerting"
 	"github.com/opsway-io/backend/internal/apikey"
 	"github.com/opsway-io/backend/internal/authentication"
 	"github.com/opsway-io/backend/internal/billing"
-	"github.com/opsway-io/backend/internal/changelog"
 	"github.com/opsway-io/backend/internal/check"
 	"github.com/opsway-io/backend/internal/connectors/clickhouse"
 	"github.com/opsway-io/backend/internal/connectors/postgres"
@@ -19,20 +17,14 @@ import (
 	"github.com/opsway-io/backend/internal/entities"
 	"github.com/opsway-io/backend/internal/escalation"
 	"github.com/opsway-io/backend/internal/event"
-	"github.com/opsway-io/backend/internal/heartbeats"
 	"github.com/opsway-io/backend/internal/hubcontrol"
 	"github.com/opsway-io/backend/internal/incident"
-	"github.com/opsway-io/backend/internal/k8s"
 	"github.com/opsway-io/backend/internal/llm"
-	"github.com/opsway-io/backend/internal/maintenance"
 	"github.com/opsway-io/backend/internal/mcp"
 	"github.com/opsway-io/backend/internal/monitor"
 	"github.com/opsway-io/backend/internal/notification/email"
 	"github.com/opsway-io/backend/internal/platform"
-	proberPkg "github.com/opsway-io/backend/internal/prober"
-	"github.com/opsway-io/backend/internal/report"
 	"github.com/opsway-io/backend/internal/rest"
-	"github.com/opsway-io/backend/internal/statuspage"
 	"github.com/opsway-io/backend/internal/storage"
 	"github.com/opsway-io/backend/internal/team"
 	"github.com/opsway-io/backend/internal/usage"
@@ -249,20 +241,6 @@ func runAPI(cmd *cobra.Command, args []string) {
 
 	httpResultService := check.NewService(ch_db)
 
-	alertingRepository := alerting.NewRepository(db)
-	alertingService := alerting.NewService(alertingRepository)
-
-	heartbeatsRepository := heartbeats.NewRepository(db)
-	heartbeatsService := heartbeats.NewService(heartbeatsRepository)
-
-	maintenanceRepository := maintenance.NewRepository(db)
-	maintenanceService := maintenance.NewService(maintenanceRepository, eventService)
-
-	k8sService := k8s.NewService(l)
-
-	statuspageRepository := statuspage.NewRepository(db)
-	statuspageService := statuspage.NewService(statuspageRepository, k8sService)
-
 	billingService := billing.NewService(conf.Stripe, db)
 
 	// Normalize legacy "TEAM" payment plan rows to canonical "PRO"
@@ -291,51 +269,14 @@ func runAPI(cmd *cobra.Command, args []string) {
 	// Periodically enforce per-team retention policies on ClickHouse checks & Postgres investigations
 	usage.StartRetentionReaperWithLock(ctx, db, ch_db, redisClient, l.WithField("component", "retention_reaper"), time.Hour)
 
-	changelogService := changelog.NewService(db)
-
 	incidentRepository := incident.NewRepository(db)
 	incidentService := incident.NewService(incidentRepository, eventService)
-
-	reportRepository := report.NewRepository(db)
-	reportsService := report.NewService(reportRepository)
 
 	apiKeyRepository := apikey.NewRepository(db)
 	apiKeyService := apikey.NewService(apiKeyRepository)
 
 	escalationRepo := escalation.NewRepository(db)
 	escalationService := escalation.NewService(escalationRepo)
-
-	fallbackLocations := []proberPkg.LocationInfo{}
-	if len(conf.Prober.AvailableLocations) > 0 {
-		for _, loc := range conf.Prober.AvailableLocations {
-			fallbackLocations = append(fallbackLocations, proberPkg.LocationInfo{
-				ID:          loc,
-				Name:        loc,
-				CountryCode: proberPkg.ExtractCountryCode(loc),
-				Status:      "online",
-			})
-		}
-	} else if conf.Prober.Location != "" {
-		fallbackLocations = []proberPkg.LocationInfo{
-			{
-				ID:          conf.Prober.Location,
-				Name:        conf.Prober.Name,
-				CountryCode: conf.Prober.CountryCode,
-				Status:      "online",
-			},
-		}
-	} else {
-		fallbackLocations = []proberPkg.LocationInfo{
-			{
-				ID:          "opsway-dk",
-				Name:        "Denmark (opsway-dk)",
-				CountryCode: "dk",
-				Status:      "online",
-			},
-		}
-	}
-
-	proberService := proberPkg.NewService(redisClient, fallbackLocations)
 
 	agentLLMClient := llm.NewClient(conf.Agent.LLMBaseURL, conf.Agent.LLMAPIKey, conf.Agent.LLMModel)
 	mcpGatewayCfg := mcp.GatewayConfig{
@@ -365,25 +306,17 @@ func runAPI(cmd *cobra.Command, args []string) {
 		authenticationService,
 		userService,
 		teamService,
-		alertingService,
 		monitorService,
 		httpResultService,
 		billingService,
-		changelogService,
-		heartbeatsService,
 		incidentService,
-		maintenanceService,
-		reportsService,
-		statuspageService,
 		escalationService,
 		eventService,
 		apiKeyService,
 		emailSender,
-		proberService,
 		db,
 		ch_db,
 		redisClient,
-		conf.StatusPage.BaseURL,
 		agentLLMClient,
 		mcpGatewayCfg,
 	)

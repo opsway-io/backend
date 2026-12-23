@@ -6,54 +6,38 @@ import (
 	"strconv"
 
 	"github.com/labstack/echo/v4"
-	"github.com/opsway-io/backend/internal/alerting"
 	"github.com/opsway-io/backend/internal/apikey"
 	"github.com/opsway-io/backend/internal/auditlog"
 	auth "github.com/opsway-io/backend/internal/authentication"
 	"github.com/opsway-io/backend/internal/billing"
 	"github.com/opsway-io/backend/internal/catalog"
-	"github.com/opsway-io/backend/internal/changelog"
 	"github.com/opsway-io/backend/internal/check"
 	"github.com/opsway-io/backend/internal/dataplane"
-	"github.com/opsway-io/backend/internal/entitlement"
 	"github.com/opsway-io/backend/internal/entities"
+	"github.com/opsway-io/backend/internal/entitlement"
 	"github.com/opsway-io/backend/internal/escalation"
 	"github.com/opsway-io/backend/internal/event"
-	"github.com/opsway-io/backend/internal/heartbeats"
 	"github.com/opsway-io/backend/internal/hubcontrol"
 	"github.com/opsway-io/backend/internal/incident"
 	"github.com/opsway-io/backend/internal/investigation"
 	"github.com/opsway-io/backend/internal/llm"
-	"github.com/opsway-io/backend/internal/maintenance"
 	"github.com/opsway-io/backend/internal/mcp"
 	"github.com/opsway-io/backend/internal/monitor"
 	"github.com/opsway-io/backend/internal/notification/email"
 	"github.com/opsway-io/backend/internal/platform"
-	proberService "github.com/opsway-io/backend/internal/prober"
-	"github.com/opsway-io/backend/internal/report"
-	alertingController "github.com/opsway-io/backend/internal/rest/controllers/alerting"
 	"github.com/opsway-io/backend/internal/rest/controllers/apikeys"
 	"github.com/opsway-io/backend/internal/rest/controllers/authentication"
-	"github.com/opsway-io/backend/internal/rest/controllers/changelogs"
 	"github.com/opsway-io/backend/internal/rest/controllers/dataplanes"
 	"github.com/opsway-io/backend/internal/rest/controllers/healthz"
-	heartbeatsController "github.com/opsway-io/backend/internal/rest/controllers/heartbeats"
-	"github.com/opsway-io/backend/internal/rest/controllers/incidents"
-	maintenanceController "github.com/opsway-io/backend/internal/rest/controllers/maintenance"
-	"github.com/opsway-io/backend/internal/rest/controllers/metrics"
-	"github.com/opsway-io/backend/internal/rest/controllers/monitors"
+	"github.com/opsway-io/backend/internal/rest/controllers/monitoringproxy"
 	platformController "github.com/opsway-io/backend/internal/rest/controllers/platform"
-	"github.com/opsway-io/backend/internal/rest/controllers/prober"
 	"github.com/opsway-io/backend/internal/rest/controllers/prometheus"
-	"github.com/opsway-io/backend/internal/rest/controllers/reports"
-	"github.com/opsway-io/backend/internal/rest/controllers/statuspages"
 	"github.com/opsway-io/backend/internal/rest/controllers/suite"
 	"github.com/opsway-io/backend/internal/rest/controllers/teams"
 	"github.com/opsway-io/backend/internal/rest/controllers/users"
 	"github.com/opsway-io/backend/internal/rest/controllers/webhooks"
 	"github.com/opsway-io/backend/internal/rest/helpers"
 	"github.com/opsway-io/backend/internal/rest/middleware"
-	"github.com/opsway-io/backend/internal/statuspage"
 	"github.com/opsway-io/backend/internal/team"
 	"github.com/opsway-io/backend/internal/usage"
 	"github.com/opsway-io/backend/internal/user"
@@ -71,25 +55,17 @@ func Register(
 	authenticationService auth.Service,
 	userService user.Service,
 	teamService team.Service,
-	alertingService alerting.Service,
 	monitorService monitor.Service,
 	checkService check.Service,
 	billingService billing.Service,
-	changelogService changelog.Service,
-	heartbeatService heartbeats.Service,
 	incidentService incident.Service,
-	maintenanceService maintenance.Service,
-	reportsService report.Service,
-	statusPageService statuspage.Service,
 	escalationService escalation.Service,
 	eventService event.Service,
 	apiKeyService apikey.Service,
 	emailSender email.Sender,
-	proberService proberService.Service,
 	db *gorm.DB,
 	ch *gorm.DB,
 	redisClient *redis.Client,
-	statusPageBaseURL string,
 	agentLLMClient llm.Client,
 	mcpGatewayCfg mcp.GatewayConfig,
 ) {
@@ -323,43 +299,14 @@ func Register(
 	// Platform Feature Flags & Owners
 	platformController.Register(authRoot, logger.WithField("module", "platform"), platformService)
 
-	// Monitoring-gated routes
-	monitoringAuthRoot := authRoot.Group("", ProductGuard(entities.ProductMonitoring))
-
-	// Monitors
-
-	monitors.Register(monitoringAuthRoot, logger, teamService, monitorService, checkService, maintenanceService)
-
-	// Changelogs
-
-	changelogs.Register(monitoringAuthRoot, logger, teamService, changelogService, investigationService)
-
-	// Alerting
-	alertingController.Register(monitoringAuthRoot, logger, teamService, alertingService, eventService)
-
-	// Incidents
-	incidents.Register(monitoringAuthRoot, logger, teamService, incidentService, eventService, alertingService, userService)
-
-	// Heartbeats
-	heartbeatsController.Register(monitoringAuthRoot, logger, teamService, heartbeatService)
-
-	// Maintenance
-	maintenanceController.Register(monitoringAuthRoot, logger, teamService, maintenanceService, monitorService)
-
-	// Reports
-	reports.Register(monitoringAuthRoot, logger, teamService, reportsService, checkService, eventService)
-
-	statuspages.Register(monitoringAuthRoot, logger, teamService, statusPageService)
-	statuspages.RegisterPublic(root, logger, statusPageBaseURL, statusPageService, incidentService, maintenanceService, checkService, emailSender)
-
-	// Prober
-	prober.Register(root, logger, proberService)
+	// Monitors, incidents, heartbeats, status pages, maintenance, reports and
+	// alerting are served by the standalone Monitoring API (opsway_monitoring).
+	// Heartbeat pings are unauthenticated cron callbacks whose URLs customers
+	// may have copied from older docs, so keep forwarding them.
+	monitoringproxy.RegisterHeartbeatPings(root, logger, mcpGatewayCfg.MonitoringURL)
 
 	// Prometheus Metrics
 	prometheus.Register(e, logger, db, ch)
-
-	// API Key Metrics
-	metrics.Register(root, logger, checkService, apiKeyService, db)
 
 	TeamGuard := middleware.TeamGuardFactory(logger, teamService)
 	suiteHandlers := suite.Register(

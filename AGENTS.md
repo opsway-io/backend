@@ -10,7 +10,6 @@ The backend follows a domain-driven, clean architecture layout:
 
 *   **[cmd/](file:///home/teis/opsway/backend/cmd)**: Main Cobra commands/entrypoints.
     *   [api.go](file:///home/teis/opsway/backend/cmd/api.go): REST API server initialization.
-    *   [prober.go](file:///home/teis/opsway/backend/cmd/prober.go): Background prober daemon scheduler.
     *   [seed.go](file:///home/teis/opsway/backend/cmd/seed.go): Seeds development databases.
     *   [root.go](file:///home/teis/opsway/backend/cmd/root.go): Global configurations and validations.
 *   **[internal/](file:///home/teis/opsway/backend/internal)**: Package-level modular domain layers.
@@ -31,7 +30,7 @@ The local environment is fully dockerized and hot-reloaded using `reflex`:
     ```bash
     docker-compose up
     ```
-    This spins up PostgreSQL, Redis-Stack, ClickHouse, RustFS, and hot-reloads the `api` (port `8001`) and `prober` binaries.
+    This spins up PostgreSQL, Redis-Stack, ClickHouse, RustFS, and hot-reloads the `api` (port `8001`). Monitoring workers (prober, alerter, scheduler, heartbeater, maintainer, report) live in the `monitoring` repo.
 *   **Stop Infrastructure**:
     ```bash
     docker-compose down

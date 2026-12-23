@@ -7,19 +7,13 @@ The Go monolith powering the **Opsway Hub Control Plane** (`api.opsway.eu`) as w
 The backend follows a clean domain-driven / repository-service layout built on Go (`go 1.26`), Echo v4, GORM, and Watermill over Redis Streams.
 
 - **Opsway Hub Control Plane (`api.opsway.eu`)**: Owns authentication & OAuth, RS256 JWKS (`/.well-known/jwks.json`), teams & RBAC, scoped team API keys (`opsway_...`), Stripe billing & entitlements, cross-product usage metering, service catalog discovery, centralized notification/webhook delivery, durable `hub.lifecycle` events, and the MCP federation router (`/v1/mcp`).
-- **Monitoring & Operations Workers**: Distributed Cobra subcommands running as separate containers/deployments sharing the same binary (`/usr/bin/service`).
+- **Monitoring workers** (scheduler, prober, alerter, heartbeater, maintainer, report) live in the standalone [`monitoring`](https://github.com/opsway-io/monitoring) service, which owns monitors, incidents, heartbeats and status pages.
 
 ### CLI Subcommands (`cmd/`)
 
 | Command | Description |
 | --- | --- |
 | `api` | Starts the Echo v4 HTTP server, Hub Control Plane endpoints, and runs GORM `AutoMigrate` on startup. |
-| `scheduler` | Schedules monitor probe jobs via Redis/Watermill streams. |
-| `prober` | Executes HTTP, multi-step, assertion, and headless Chromium (`chromedp`) probes across configured regions (`PROBER_LOCATION`). |
-| `alerter` | Evaluates alert rules, escalations, and dispatches notifications. |
-| `heartbeater` | Evaluates dead-man's-switch heartbeat monitors. |
-| `maintainer` | Manages scheduled maintenance window lifecycles. |
-| `report` | Generates scheduled SLA and uptime reports. |
 | `seed` | Seeds PostgreSQL with default development users and teams (`seeds/`). |
 
 ### Repository Layout
@@ -92,8 +86,6 @@ go run main.go seed --config config.yaml
 
 # Run individual services
 go run main.go api --config config.yaml
-go run main.go prober --config config.yaml
-go run main.go scheduler --config config.yaml
 ```
 
 ### Building
@@ -112,10 +104,10 @@ go test -v ./...
 go test -v ./internal/contracts/...
 
 # Fuzz tests (example)
-go test -fuzz=Fuzz -fuzztime=10s ./internal/prober/...
+go test -fuzz=Fuzz -fuzztime=10s ./internal/probes/...
 
 # Mutation testing (requires gremlins)
-gremlins unleash ./internal/prober/...
+gremlins unleash ./internal/probes/...
 ```
 
 ## CI/CD & Deployment
