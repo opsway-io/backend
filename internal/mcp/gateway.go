@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/opsway-io/backend/internal/changes"
 	"github.com/opsway-io/backend/internal/check"
 	"github.com/opsway-io/backend/internal/dataplane"
 	"github.com/opsway-io/backend/internal/entities"
@@ -96,6 +97,9 @@ type Gateway interface {
 	ListTools(ctx context.Context, teamID uint) []Tool
 	SetDataPlaneRouter(router DataPlaneRouter)
 	SetTokenMinter(minter TokenMinter)
+	// SetChangesService serves the changes.* tools from the Hub's own change
+	// tracking instead of federating them to a separate service.
+	SetChangesService(svc changes.Service)
 }
 
 type cachedUpstreamTools struct {
@@ -105,6 +109,7 @@ type cachedUpstreamTools struct {
 
 type gatewayImpl struct {
 	cfg             GatewayConfig
+	changesService  changes.Service
 	db              *gorm.DB
 	monitorService  monitor.Service
 	checkService    check.Service
@@ -115,6 +120,10 @@ type gatewayImpl struct {
 	httpClient      *http.Client
 	toolCacheMu     sync.RWMutex
 	toolCache       map[entities.ProductSlug]cachedUpstreamTools
+}
+
+func (g *gatewayImpl) SetChangesService(svc changes.Service) {
+	g.changesService = svc
 }
 
 func (g *gatewayImpl) SetDataPlaneRouter(router DataPlaneRouter) {
@@ -457,6 +466,15 @@ func (g *gatewayImpl) ListTools(ctx context.Context, teamID uint) []Tool {
 		{entities.ProductFinOps, "finops.", g.cfg.FinOpsURL, g.cfg.MonitoringAPIKey},
 		{entities.ProductSecurity, "security.", g.cfg.SecurityURL, g.cfg.MonitoringAPIKey},
 	} {
+		if spec.product == entities.ProductChanges && g.changesService != nil && g.isProductEnabled(ctx, teamID, spec.product) {
+			for _, t := range changes.Tools() {
+				if _, dup := existing[t.Name]; !dup {
+					existing[t.Name] = struct{}{}
+					tools = append(tools, Tool{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema})
+				}
+			}
+			continue
+		}
 		if strings.TrimSpace(spec.baseURL) == "" || !g.isProductEnabled(ctx, teamID, spec.product) {
 			continue
 		}
@@ -599,6 +617,9 @@ func (g *gatewayImpl) CallTool(ctx context.Context, teamID uint, toolName string
 	}
 
 	if strings.HasPrefix(toolName, "changes.") {
+		if g.changesService != nil {
+			return g.callLocalChangesTool(ctx, teamID, toolName, args)
+		}
 		return g.callProductMCP(ctx, teamID, entities.ProductChanges, g.cfg.ChangesURL, toolName, args)
 	}
 	if strings.HasPrefix(toolName, "clusters.") {
@@ -1534,4 +1555,19 @@ func getStringArg(args map[string]interface{}, key string, def string) string {
 		}
 	}
 	return def
+}
+
+func (g *gatewayImpl) callLocalChangesTool(ctx context.Context, teamID uint, toolName string, args map[string]interface{}) (*ToolCallResult, error) {
+	res, handled, err := changes.CallTool(ctx, g.changesService, teamID, toolName, args)
+	if !handled {
+		return nil, fmt.Errorf("unknown tool: %s", toolName)
+	}
+	if err != nil {
+		return &ToolCallResult{IsError: true, Content: []ContentItem{{Type: "text", Text: err.Error()}}}, nil
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		return nil, err
+	}
+	return &ToolCallResult{Content: []ContentItem{{Type: "text", Text: string(raw)}}}, nil
 }
