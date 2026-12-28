@@ -1049,8 +1049,18 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	}
 
 	// 8. Top agent triggers & services
-	// The agents product does not report a per-trigger breakdown yet.
 	topTriggers := make([]TopTriggerConsumer, 0)
+	if agentsSnap != nil && agentsErr == nil {
+		for _, row := range agentsSnap.Breakdowns["triggers"] {
+			name, _ := row["name"].(string)
+			topTriggers = append(topTriggers, TopTriggerConsumer{
+				TriggerSource: name,
+				Runs:          int64(mapNumericFloat(row, "runs")),
+				TokensUsed:    int64(mapNumericFloat(row, "tokens")),
+				AvgDurationMs: int64(mapNumericFloat(row, "avgDurationMs")),
+			})
+		}
+	}
 
 	type serviceRow struct {
 		ServiceName string `gorm:"column:service_name"`

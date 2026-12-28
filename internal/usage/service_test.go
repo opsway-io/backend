@@ -354,3 +354,32 @@ func TestFetchUsage_NoCrossTenantFallbackWhenZero(t *testing.T) {
 		t.Fatalf("expected single tenant-scoped log-search request, got %v", logTenants)
 	}
 }
+
+func TestGetTeamUsage_ReadsAgentTriggerBreakdown(t *testing.T) {
+	db := openUsagePullTestDB(t)
+	team := entities.Team{Name: "agents-team", PaymentPlan: entities.PaymentPlanPro}
+	if err := db.Create(&team).Error; err != nil {
+		t.Fatal(err)
+	}
+	agents := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(hubsdk.ProductUsageSnapshot{
+			Product: "managed_agent",
+			Breakdowns: map[string][]map[string]interface{}{
+				"triggers": {{"name": "LOG_SPIKE", "runs": 4, "tokens": 1200, "avgDurationMs": 850}},
+			},
+		})
+	}))
+	defer agents.Close()
+
+	svc := NewService(db, products.NewRegistry(map[string]products.Endpoint{
+		"managed_agent": {URL: agents.URL, InternalKey: "k"},
+	}, ""), nil)
+	res, err := svc.GetTeamUsage(context.Background(), team.ID, time.Now().AddDate(0, 0, -7), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := res.TopConsumers.AgentTriggers
+	if len(got) != 1 || got[0].TriggerSource != "LOG_SPIKE" || got[0].Runs != 4 || got[0].TokensUsed != 1200 || got[0].AvgDurationMs != 850 {
+		t.Fatalf("unexpected agent triggers: %+v", got)
+	}
+}

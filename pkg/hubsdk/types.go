@@ -94,6 +94,9 @@ type ProductUsageSnapshot struct {
 	Stats        map[string]int64         `json:"stats"`
 	DailySeries  []DailyProductMetric     `json:"dailySeries"`
 	TopConsumers []map[string]interface{} `json:"topConsumers"`
+	// Breakdowns holds additional ranked lists keyed by dimension, e.g.
+	// "triggers" for agents (rows with name, runs, tokens, avgDurationMs).
+	Breakdowns map[string][]map[string]interface{} `json:"breakdowns,omitempty"`
 }
 
 type DailyProductMetric struct {
