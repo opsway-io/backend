@@ -24,6 +24,7 @@ var DefaultAllowOrigins = []string{
 	"http://localhost:3000",
 	"http://localhost:5173",
 	"http://localhost:5174",
+	"http://localhost:5175",
 	"http://localhost:5176",
 	"https://my.opsway.eu",
 }
@@ -36,10 +37,13 @@ type ServiceConfig struct {
 	Origins []string
 	// BodyLimit defaults to "4M".
 	BodyLimit string
+	// DisableTracing skips TracingMiddleware. The traces product sets it so
+	// it does not export spans about its own ingestion back to itself.
+	DisableTracing bool
 }
 
 // NewEcho returns an Echo instance with the middleware stack shared by every
-// product API: recover, tracing, request logging, gzip request bodies, CORS,
+// product API: recover, tracing (unless disabled), request logging, gzip request bodies, CORS,
 // security headers and a body limit.
 func NewEcho(cfg ServiceConfig) *echo.Echo {
 	bodyLimit := cfg.BodyLimit
@@ -51,9 +55,11 @@ func NewEcho(cfg ServiceConfig) *echo.Echo {
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true
+	e.Use(middleware.Recover())
+	if !cfg.DisableTracing {
+		e.Use(TracingMiddleware(cfg.Name))
+	}
 	e.Use(
-		middleware.Recover(),
-		TracingMiddleware(cfg.Name),
 		middleware.Logger(),
 		middleware.Decompress(),
 		middleware.CORSWithConfig(middleware.CORSConfig{
