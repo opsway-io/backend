@@ -5,6 +5,7 @@ FROM golang:1.24-alpine3.21 AS build-base
 ENV GOTOOLCHAIN=auto
 WORKDIR /build
 COPY ["go.mod", "go.sum", "./"]
+COPY ["pkg/hubsdk/go.mod", "pkg/hubsdk/go.sum", "./pkg/hubsdk/"]
 RUN go mod download -x
 
 ############################

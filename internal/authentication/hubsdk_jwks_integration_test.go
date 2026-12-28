@@ -1,4 +1,4 @@
-package hubsdk
+package authentication_test
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	auth "github.com/opsway-io/backend/internal/authentication"
+	"github.com/opsway-io/backend/pkg/hubsdk"
 )
 
 func TestJWKSVerificationAndEchoMiddleware(t *testing.T) {
@@ -45,17 +46,17 @@ func TestJWKSVerificationAndEchoMiddleware(t *testing.T) {
 		case "/.well-known/jwks.json":
 			_ = json.NewEncoder(w).Encode(jwksDoc)
 		case "/v1/internal/validate-api-key":
-			_ = json.NewEncoder(w).Encode(ValidateAPIKeyResponse{
+			_ = json.NewEncoder(w).Encode(hubsdk.ValidateAPIKeyResponse{
 				Valid:  true,
 				TeamID: 7,
 				Tenant: "team_7",
 				Scopes: []string{"all"},
-				Entitlements: map[string]EntitlementClaim{
+				Entitlements: map[string]hubsdk.EntitlementClaim{
 					"monitoring": {Enabled: true, Tier: "PRO"},
 				},
 			})
 		case "/v1/internal/quota-state":
-			_ = json.NewEncoder(w).Encode(QuotaStateResponse{
+			_ = json.NewEncoder(w).Encode(hubsdk.QuotaStateResponse{
 				TeamID:  7,
 				Tenant:  "team_7",
 				Product: "monitoring",
@@ -68,17 +69,17 @@ func TestJWKSVerificationAndEchoMiddleware(t *testing.T) {
 	}))
 	defer hubSrv.Close()
 
-	sdk := NewClient(hubSrv.URL, "test_internal_key")
+	sdk := hubsdk.NewClient(hubSrv.URL, "test_internal_key")
 
-	// 1. Verify RS256 JWT via Echo middleware + RequireProduct
+	// 1. Verify RS256 JWT via Echo middleware + hubsdk.RequireProduct
 	e := echo.New()
 	e.GET("/v1/teams/:teamId/monitors", func(c echo.Context) error {
-		id, ok := GetIdentity(c)
+		id, ok := hubsdk.GetIdentity(c)
 		if !ok || id.TeamID != 7 || (id.AuthMethod == "jwt" && id.UserID != 42) {
 			return echo.ErrUnauthorized
 		}
 		return c.JSON(http.StatusOK, map[string]interface{}{"teamId": id.TeamID})
-	}, sdk.AuthMiddleware(), RequireProduct("monitoring"), RequireRole("ADMIN"))
+	}, sdk.AuthMiddleware(), hubsdk.RequireProduct("monitoring"), hubsdk.RequireRole("ADMIN"))
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/teams/7/monitors", nil)
 	req.Header.Set("Authorization", "Bearer "+tokenStr)
@@ -100,7 +101,7 @@ func TestJWKSVerificationAndEchoMiddleware(t *testing.T) {
 	// 3. Disabled product check (pantomath disabled -> 403)
 	e.GET("/v1/teams/:teamId/pantomath", func(c echo.Context) error {
 		return c.NoContent(http.StatusOK)
-	}, sdk.AuthMiddleware(), RequireProduct("pantomath"))
+	}, sdk.AuthMiddleware(), hubsdk.RequireProduct("pantomath"))
 	reqDisabled := httptest.NewRequest(http.MethodGet, "/v1/teams/7/pantomath", nil)
 	reqDisabled.Header.Set("Authorization", "Bearer "+tokenStr)
 	recDisabled := httptest.NewRecorder()

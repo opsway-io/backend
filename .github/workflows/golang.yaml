@@ -24,3 +24,7 @@ jobs:
 
       - name: Test
         run: go test -v ./...
+
+      - name: Test hubsdk module
+        working-directory: pkg/hubsdk
+        run: go test -race ./...
