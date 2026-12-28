@@ -16,6 +16,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/entities"
 	"github.com/opsway-io/backend/internal/netutil"
+	"github.com/opsway-io/backend/internal/notification/pager"
 	hs "github.com/opsway-io/backend/internal/rest/handlers"
 	"github.com/opsway-io/backend/internal/rest/helpers"
 )
@@ -128,17 +129,19 @@ func (h *Handlers) PostInternalUsageIngest(c echo.Context) error {
 }
 
 type InternalNotificationDispatchRequest struct {
-	TeamID              uint                   `json:"teamId"`
-	Tenant              string                 `json:"tenant"`
-	Product             string                 `json:"product"`
-	EventType           string                 `json:"eventType"`
-	Severity            string                 `json:"severity"`
-	Title               string                 `json:"title"`
-	Body                string                 `json:"body"`
-	URL                 string                 `json:"url"`
-	UseTeamIntegrations bool                   `json:"useTeamIntegrations"`
-	TargetUserIDs       []uint                 `json:"targetUserIds"`
-	Metadata            map[string]interface{} `json:"metadata"`
+	TeamID              uint   `json:"teamId"`
+	Tenant              string `json:"tenant"`
+	Product             string `json:"product"`
+	EventType           string `json:"eventType"`
+	Severity            string `json:"severity"`
+	Title               string `json:"title"`
+	Body                string `json:"body"`
+	URL                 string `json:"url"`
+	UseTeamIntegrations bool   `json:"useTeamIntegrations"`
+	TargetUserIDs       []uint `json:"targetUserIds"`
+	// TargetChannels for TargetUserIDs: "email", "sms", "voice". Default email.
+	TargetChannels []string               `json:"targetChannels"`
+	Metadata       map[string]interface{} `json:"metadata"`
 }
 
 type simpleEmailTemplate struct {
@@ -322,9 +325,13 @@ func (h *Handlers) executeNotificationDispatch(ctx context.Context, teamEntity *
 		}
 	}
 
-	if h.EmailSender != nil && h.UserService != nil && len(req.TargetUserIDs) > 0 {
+	if h.UserService != nil && len(req.TargetUserIDs) > 0 {
 		safeTitle := html.EscapeString(req.Title)
 		safeBody := strings.ReplaceAll(html.EscapeString(req.Body), "\n", "<br/>")
+		channels := req.TargetChannels
+		if len(channels) == 0 {
+			channels = []string{"email"}
+		}
 		for _, uid := range req.TargetUserIDs {
 			if h.TeamService != nil {
 				if role, roleErr := h.TeamService.GetUserRole(ctx, teamID, uid); roleErr != nil || role == nil {
@@ -332,18 +339,44 @@ func (h *Handlers) executeNotificationDispatch(ctx context.Context, teamEntity *
 				}
 			}
 			u, uErr := h.UserService.GetUserByID(ctx, uid)
-			if uErr != nil || u == nil || strings.TrimSpace(u.Email) == "" {
+			if uErr != nil || u == nil {
 				continue
 			}
-			tpl := simpleEmailTemplate{
-				subject: fmt.Sprintf("[Opsway %s] %s", req.Product, req.Title),
-				plain:   summaryText,
-				html:    fmt.Sprintf("<h3>%s</h3><p>%s</p>", safeTitle, safeBody),
+			phone := ""
+			if u.PhoneNumber != nil {
+				phone = strings.TrimSpace(*u.PhoneNumber)
 			}
-			if sendErr := h.EmailSender.Send(ctx, u.Name, u.Email, tpl); sendErr == nil {
-				dispatched = append(dispatched, fmt.Sprintf("email:%d", uid))
-			} else {
-				failed = append(failed, fmt.Sprintf("email:%d", uid))
+			for _, ch := range channels {
+				label := fmt.Sprintf("%s:%d", ch, uid)
+				var sendErr error
+				switch ch {
+				case "email":
+					if h.EmailSender == nil || strings.TrimSpace(u.Email) == "" {
+						continue
+					}
+					sendErr = h.EmailSender.Send(ctx, u.Name, u.Email, simpleEmailTemplate{
+						subject: fmt.Sprintf("[Opsway %s] %s", req.Product, req.Title),
+						plain:   summaryText,
+						html:    fmt.Sprintf("<h3>%s</h3><p>%s</p>", safeTitle, safeBody),
+					})
+				case "sms", "voice":
+					if phone == "" {
+						sendErr = fmt.Errorf("no phone number")
+					} else if h.Pager == nil {
+						sendErr = pager.ErrNotConfigured
+					} else if ch == "sms" {
+						sendErr = h.Pager.SendSMS(ctx, phone, summaryText)
+					} else {
+						sendErr = h.Pager.Call(ctx, phone, fmt.Sprintf("Opsway alert. %s. %s", req.Title, req.Body))
+					}
+				default:
+					sendErr = fmt.Errorf("unsupported channel")
+				}
+				if sendErr == nil {
+					dispatched = append(dispatched, label)
+				} else {
+					failed = append(failed, label)
+				}
 			}
 		}
 	}
@@ -387,13 +420,22 @@ func (h *Handlers) GetInternalTeamMembers(c echo.Context) error {
 	members := make([]map[string]interface{}, 0)
 	if usersPtr != nil {
 		for _, u := range *usersPtr {
+			rules := []map[string]interface{}{}
+			if h.UserService != nil {
+				if list, err := h.UserService.GetNotificationRules(c.Request().Context(), u.ID); err == nil {
+					for _, r := range list {
+						rules = append(rules, map[string]interface{}{"channel": string(r.Channel), "delay": r.Delay})
+					}
+				}
+			}
 			members = append(members, map[string]interface{}{
-				"id":          u.ID,
-				"name":        u.Name,
-				"displayName": u.DisplayName,
-				"email":       u.Email,
-				"phoneNumber": u.PhoneNumber,
-				"role":        string(u.Role),
+				"id":                u.ID,
+				"name":              u.Name,
+				"displayName":       u.DisplayName,
+				"email":             u.Email,
+				"phoneNumber":       u.PhoneNumber,
+				"role":              string(u.Role),
+				"notificationRules": rules,
 			})
 		}
 	}

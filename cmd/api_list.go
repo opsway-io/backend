@@ -47,7 +47,7 @@ func runGenerate(cmd *cobra.Command, args []string) {
 		nil, // redis
 		products.NewRegistry(nil, ""),
 		false,
-		"",
+		"", controllers.Delivery{},
 	)
 
 	var routes []Route

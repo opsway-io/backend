@@ -14,9 +14,11 @@ import (
 	"github.com/opsway-io/backend/internal/entities"
 	"github.com/opsway-io/backend/internal/hubcontrol"
 	"github.com/opsway-io/backend/internal/notification/email"
+	"github.com/opsway-io/backend/internal/notification/pager"
 	"github.com/opsway-io/backend/internal/platform"
 	"github.com/opsway-io/backend/internal/products"
 	"github.com/opsway-io/backend/internal/rest"
+	"github.com/opsway-io/backend/internal/rest/controllers"
 	"github.com/opsway-io/backend/internal/storage"
 	"github.com/opsway-io/backend/internal/team"
 	"github.com/opsway-io/backend/internal/user"
@@ -162,6 +164,10 @@ func runAPI(cmd *cobra.Command, args []string) {
 		productRegistry,
 		conf.Pantomath.Enabled,
 		conf.LogSearch.AgentAPIKey,
+		controllers.Delivery{
+			TelegramBotToken: conf.Telegram.BotToken,
+			Pager:            pager.NewTwilio(conf.Twilio.AccountSID, conf.Twilio.AuthToken, conf.Twilio.FromNumber),
+		},
 	)
 	if err != nil {
 		l.WithError(err).Fatal("Failed to create REST server")

@@ -59,7 +59,7 @@ func TestRegister_TeamRootRoutesNotOverwrittenByNotFoundHandler(t *testing.T) {
 		nil,
 		products.NewRegistry(nil, ""),
 		false,
-		"",
+		"", controllers.Delivery{},
 	)
 
 	expected := []struct {
@@ -125,7 +125,7 @@ func TestAuditLogs_RequiresOwnerOrAdminRole(t *testing.T) {
 		nil,
 		products.NewRegistry(nil, ""),
 		false,
-		"",
+		"", controllers.Delivery{},
 	)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/teams/1/audit-logs", nil)
@@ -139,7 +139,7 @@ func TestAuditLogs_RequiresOwnerOrAdminRole(t *testing.T) {
 func TestPlatformCatalogIsPublic(t *testing.T) {
 	e := echo.New()
 	e.Validator = helpers.NewValidator()
-	controllers.Register(e, logrus.NewEntry(logrus.New()), nil, nil, nil, &stubAuthService{}, nil, nil, nil, nil, nil, nil, nil, products.NewRegistry(nil, ""), false, "")
+	controllers.Register(e, logrus.NewEntry(logrus.New()), nil, nil, nil, &stubAuthService{}, nil, nil, nil, nil, nil, nil, nil, products.NewRegistry(nil, ""), false, "", controllers.Delivery{})
 
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/platform/catalog", nil))

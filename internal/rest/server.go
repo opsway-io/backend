@@ -50,6 +50,7 @@ func NewServer(
 	productRegistry *products.Registry,
 	pantomathEnabled bool,
 	legacyInternalKey string,
+	delivery controllers.Delivery,
 ) (*Server, error) {
 	cookieService := helpers.NewCookieService(authConfig)
 
@@ -111,6 +112,7 @@ func NewServer(
 		productRegistry,
 		pantomathEnabled,
 		legacyInternalKey,
+		delivery,
 	)
 
 	return &Server{

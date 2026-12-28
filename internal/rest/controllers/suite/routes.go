@@ -11,6 +11,7 @@ import (
 	"github.com/opsway-io/backend/internal/hubcontrol"
 	"github.com/opsway-io/backend/internal/mcp"
 	"github.com/opsway-io/backend/internal/notification/email"
+	"github.com/opsway-io/backend/internal/notification/pager"
 	"github.com/opsway-io/backend/internal/products"
 	"github.com/opsway-io/backend/internal/rest/handlers"
 	mw "github.com/opsway-io/backend/internal/rest/middleware"
@@ -37,8 +38,10 @@ type Handlers struct {
 	// until every product has its own key.
 	InternalAgentKey string
 	// Products locates product services and their internal keys.
-	Products         *products.Registry
+	Products *products.Registry
+	// TelegramBotToken and Pager deliver the Telegram and SMS/voice channels.
 	TelegramBotToken string
+	Pager            pager.Pager
 	Logger           *logrus.Entry
 	httpClient       *http.Client
 }

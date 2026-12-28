@@ -112,17 +112,20 @@ type UsageIngestPayload struct {
 }
 
 type NotificationEnvelope struct {
-	TeamID              uint                   `json:"teamId,omitempty"`
-	Tenant              string                 `json:"tenant,omitempty"`
-	Product             string                 `json:"product"`
-	EventType           string                 `json:"eventType"`
-	Severity            string                 `json:"severity"`
-	Title               string                 `json:"title"`
-	Body                string                 `json:"body"`
-	URL                 string                 `json:"url,omitempty"`
-	UseTeamIntegrations bool                   `json:"useTeamIntegrations"`
-	TargetUserIDs       []uint                 `json:"targetUserIds,omitempty"`
-	Metadata            map[string]interface{} `json:"metadata,omitempty"`
+	TeamID              uint   `json:"teamId,omitempty"`
+	Tenant              string `json:"tenant,omitempty"`
+	Product             string `json:"product"`
+	EventType           string `json:"eventType"`
+	Severity            string `json:"severity"`
+	Title               string `json:"title"`
+	Body                string `json:"body"`
+	URL                 string `json:"url,omitempty"`
+	UseTeamIntegrations bool   `json:"useTeamIntegrations"`
+	TargetUserIDs       []uint `json:"targetUserIds,omitempty"`
+	// TargetChannels are the channels used for TargetUserIDs ("email",
+	// "sms", "voice"). Empty means email.
+	TargetChannels []string               `json:"targetChannels,omitempty"`
+	Metadata       map[string]interface{} `json:"metadata,omitempty"`
 }
 
 type TeamMember struct {
@@ -132,6 +135,15 @@ type TeamMember struct {
 	Email       string  `json:"email"`
 	PhoneNumber *string `json:"phoneNumber,omitempty"`
 	Role        string  `json:"role"`
+	// NotificationRules are the user's paging preferences from Hub account
+	// settings: notify on Channel after Delay minutes.
+	NotificationRules []NotificationRule `json:"notificationRules,omitempty"`
+}
+
+// NotificationRule is one step of a user's personal paging preferences.
+type NotificationRule struct {
+	Channel string `json:"channel"`
+	Delay   int    `json:"delay"`
 }
 
 type LifecycleEvent struct {

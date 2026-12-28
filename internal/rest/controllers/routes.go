@@ -17,6 +17,7 @@ import (
 	"github.com/opsway-io/backend/internal/hubcontrol"
 	"github.com/opsway-io/backend/internal/mcp"
 	"github.com/opsway-io/backend/internal/notification/email"
+	"github.com/opsway-io/backend/internal/notification/pager"
 	"github.com/opsway-io/backend/internal/platform"
 	"github.com/opsway-io/backend/internal/products"
 	"github.com/opsway-io/backend/internal/rest/controllers/apikeys"
@@ -40,6 +41,12 @@ import (
 	"gorm.io/gorm"
 )
 
+// Delivery holds credentials for notification channels Hub delivers itself.
+type Delivery struct {
+	TelegramBotToken string
+	Pager            pager.Pager
+}
+
 func Register(
 	e *echo.Echo,
 	logger *logrus.Entry,
@@ -57,6 +64,7 @@ func Register(
 	productRegistry *products.Registry,
 	pantomathEnabled bool,
 	legacyInternalKey string,
+	delivery Delivery,
 ) {
 	// Root-level RS256 JWKS discovery endpoint for all Opsway product backends
 	e.GET("/.well-known/jwks.json", func(c echo.Context) error {
@@ -242,5 +250,7 @@ func Register(
 		TeamGuard(),
 	)
 	suiteHandlers.DataPlaneRouter = dataPlaneService
+	suiteHandlers.TelegramBotToken = delivery.TelegramBotToken
+	suiteHandlers.Pager = delivery.Pager
 	suiteHandlers.BYOCTokenMinter = mintBYOCTeamToken
 }
