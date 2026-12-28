@@ -1,67 +1,59 @@
-# Backend Development Guidelines for AI Agents (AGENTS.md)
+# Backend (Opsway Hub) Guidelines for AI Agents
 
-Welcome to the Opsway backend repository guidelines. This document provides technical instructions and constraints for modifying the Go monolith and database layers.
+This repository is **Opsway Hub**, the control plane (`api.opsway.eu`): identity, teams, API keys, entitlements, billing, quotas and usage, the service catalog, data planes (BYOC relay) and the federated MCP gateway. It does **not** contain product domains. Monitoring, incidents, investigations, logs and every other product live in their own repositories and databases.
 
----
-
-## 1. Directory Structure & Layers
-
-The backend follows a domain-driven, clean architecture layout:
-
-*   **[cmd/](file:///home/teis/opsway/backend/cmd)**: Main Cobra commands/entrypoints.
-    *   [api.go](file:///home/teis/opsway/backend/cmd/api.go): REST API server initialization.
-    *   [prober.go](file:///home/teis/opsway/backend/cmd/prober.go): Background prober daemon scheduler.
-    *   [seed.go](file:///home/teis/opsway/backend/cmd/seed.go): Seeds development databases.
-    *   [root.go](file:///home/teis/opsway/backend/cmd/root.go): Global configurations and validations.
-*   **[internal/](file:///home/teis/opsway/backend/internal)**: Package-level modular domain layers.
-    *   [entities](file:///home/teis/opsway/backend/internal/entities): Defines standard GORM schemas and model structs.
-    *   [rest](file:///home/teis/opsway/backend/internal/rest): Implements endpoints, controllers, and routing rules using Echo.
-    *   `connectors/`: Clients for external resources:
-        *   [postgres/client.go](file:///home/teis/opsway/backend/internal/connectors/postgres/client.go): GORM PostgreSQL connector.
-        *   [clickhouse/client.go](file:///home/teis/opsway/backend/internal/connectors/clickhouse/client.go): GORM ClickHouse connector.
-        *   [redis/client.go](file:///home/teis/opsway/backend/internal/connectors/redis/client.go): Redis connector.
+It also hosts `pkg/hubsdk`, the shared Go module every product imports.
 
 ---
 
-## 2. Command Reference & Local Dev
+## 1. Layout
 
-The local environment is fully dockerized and hot-reloaded using `reflex`:
-
-*   **Start Infrastructure & Services**:
-    ```bash
-    docker-compose up
-    ```
-    This spins up PostgreSQL, Redis-Stack, ClickHouse, RustFS, and hot-reloads the `api` (port `8001`) and `prober` binaries.
-*   **Stop Infrastructure**:
-    ```bash
-    docker-compose down
-    ```
-*   **Seeding the Database**:
-    Use [seeds/teams_and_users.go](file:///home/teis/opsway/backend/seeds/teams_and_users.go) to add mock data. Run database seeding via standard seeds target commands.
-
----
-
-## 3. Technology Stack & Coding Standards
-
-### Separation of Concerns
-*   Ensure model files under [entities/](file:///home/teis/opsway/backend/internal/entities) remain decoupled from API handler controllers in [rest/controllers](file:///home/teis/opsway/backend/internal/rest).
-*   Follow the established service-repository pattern where controllers interact with high-level services, which execute repository operations.
-
-### Schema Migration
-*   GORM handles automatic migrations on startup.
-*   **Rule**: When adding or updating database entities, register your struct inside GORM's `AutoMigrate` array inside [cmd/api.go](file:///home/teis/opsway/backend/cmd/api.go).
-*   Verify that any essential seeding updates are reflected in [seeds/teams_and_users.go](file:///home/teis/opsway/backend/seeds/teams_and_users.go).
-
-### Configuration Propagation
-*   Configurations are loaded via Cobra and Viper.
-*   **Rule**: When introducing any new environment variable or setting, add it to the global `Config` struct in [cmd/root.go](file:///home/teis/opsway/backend/cmd/root.go) using `mapstructure` tags.
-*   Add default/compose configurations in both [config.yaml](file:///home/teis/opsway/backend/config.yaml) and [config.compose.yaml](file:///home/teis/opsway/backend/config.compose.yaml).
+*   **[cmd/](file:///home/teis/opsway/backend/cmd)**: Cobra entrypoints. `api` (the only deployed command), `seed`, `api_list`.
+    *   [root.go](file:///home/teis/opsway/backend/cmd/root.go): `Config` and `Config.productEndpoints()` (one section per product).
+*   **[internal/](file:///home/teis/opsway/backend/internal)**: Hub domains (`authentication`, `user`, `team`, `apikey`, `billing`, `entitlement`, `usage`, `catalog`, `dataplane`, `platform`, `hubcontrol`, `mcp`, `auditlog`, ...).
+    *   [products/registry.go](file:///home/teis/opsway/backend/internal/products/registry.go): where each product runs and its internal key. The MCP gateway, usage pulls, catalog discovery and agent/incident forwarding all go through it.
+    *   [entities](file:///home/teis/opsway/backend/internal/entities): GORM models for Hub-owned tables only.
+    *   [rest](file:///home/teis/opsway/backend/internal/rest): Echo routes and controllers.
+*   **[pkg/hubsdk](file:///home/teis/opsway/backend/pkg/hubsdk)**: separate Go module `github.com/opsway-io/backend/pkg/hubsdk`.
+    *   `products.go`: the canonical product catalog (`Products`, `Suites`, slugs, aliases, hosts, MCP tool prefixes).
+    *   `service.go`, `mcp.go`: server plumbing products reuse (Echo setup, internal auth, team match, rate limiting, MCP JSON-RPC).
+    *   `lifecycle.go`: `hub.lifecycle` stream (Hub → products).
+    *   `events.go`: `opsway.events` stream (product → product).
+    *   Release by tagging `pkg/hubsdk/vX.Y.Z`; products then run `go get github.com/opsway-io/backend/pkg/hubsdk@vX.Y.Z`.
 
 ---
 
-## 4. Verification Checklist
+## 2. Rules
 
-Before completing any backend task:
-1. Ensure the code compiles properly with `go build ./...`.
-2. Run database models and schema validations.
-3. Validate that hot reloading completes without errors inside docker-compose.
+*   **No product logic in Hub.** Product data and behaviour belong in the product. Hub forwards to products (see `suite/triggers.go` for agents and `webhooks/alerts.go` for incidents) instead of re-implementing them.
+*   **Add a product through the catalog**, not by adding switch cases:
+    1. Add it to `hubsdk.Products` in `pkg/hubsdk/products.go`, then tag a release.
+    2. Add a config section in `cmd/root.go` (`Config` plus `productEndpoints()`), and in `config.yaml` / `config.compose.yaml`.
+    3. Add its `ProductSlug` constant and quotas in `internal/entities/entitlement.go` and its prices in `internal/billing/catalog.go`.
+
+    The gateway, usage, catalog discovery, CORS and default entitlements pick it up from the registry. `cmd/config_test.go` fails if a catalog product has no config section.
+*   **Per-product internal keys.** Each product section accepts `internal_key`. Products without one fall back to `log_search.agent_api_key` (the legacy shared key). Hub accepts any product's key on `/v1/internal/*`.
+*   **Never default to a tenant.** Internal endpoints must reject a missing or invalid `tenant` / team header instead of assuming team 1.
+*   **Migrations**: register Hub-owned models in `AutoMigrate` in [cmd/api.go](file:///home/teis/opsway/backend/cmd/api.go).
+*   **Config**: new settings go in `Config` with `mapstructure` tags, in both `config.yaml` and `config.compose.yaml`.
+
+---
+
+## 3. Local development
+
+```bash
+docker compose up
+```
+
+This starts Postgres (with a separate `opsway_monitoring` database), Redis, ClickHouse and RustFS, then hot-reloads Hub `api` (port 8001). Monitoring's API and workers run from the sibling `../monitoring` checkout (port 8081).
+
+Seeding: `go run . seed team_opsway teams_and_users` (Hub). Monitoring demo data: `go run . seed opsway_defaults monitors` in `../monitoring`.
+
+---
+
+## 4. Verification
+
+```bash
+go build ./... && go vet ./... && go test ./...
+(cd pkg/hubsdk && go test -race ./...)
+```
