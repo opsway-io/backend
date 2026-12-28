@@ -3,6 +3,7 @@ package seeds
 import (
 	"github.com/brianvoe/gofakeit"
 	"github.com/opsway-io/backend/internal/entities"
+	"github.com/opsway-io/backend/pkg/hubsdk"
 	"gorm.io/gorm"
 	"k8s.io/utils/pointer"
 )
@@ -82,33 +83,9 @@ func TeamsAndUsers(db *gorm.DB) {
 		})
 	}
 
-	var ruleCount int64
-	db.Model(&entities.AlertRule{}).Where("team_id = ?", t.ID).Count(&ruleCount)
-	if ruleCount == 0 {
-		_ = db.Create(&entities.AlertRule{
-			TeamID:    t.ID,
-			Name:      "All Incidents",
-			Condition: "*",
-			Channels:  `["email"]`,
-			Enabled:   true,
-		}).Error
-	}
-
 	// Default Umbrella Platform Entitlements for default team
-	for _, prod := range []entities.ProductSlug{
-		entities.ProductMonitoring,
-		entities.ProductLogSearch,
-		entities.ProductPantomath,
-		entities.ProductManagedAgent,
-		entities.ProductTraces,
-		entities.ProductIncidents,
-		entities.ProductRunbooks,
-		entities.ProductChanges,
-		entities.ProductClusters,
-		entities.ProductLLM,
-		entities.ProductFinOps,
-		entities.ProductSecurity,
-	} {
+	for _, p := range hubsdk.Products {
+		prod := entities.ProductSlug(p.Slug)
 		var ent entities.TeamEntitlement
 		db.Where(entities.TeamEntitlement{TeamID: t.ID, Product: prod}).FirstOrCreate(&ent, entities.TeamEntitlement{
 			TeamID:       t.ID,
@@ -118,18 +95,4 @@ func TeamsAndUsers(db *gorm.DB) {
 			MonthlyQuota: entities.DefaultMonthlyQuota(prod, entities.EntitlementTierFree),
 		})
 	}
-
-	// Default Agent Config for default team
-	var agentCfg entities.AgentConfig
-	db.Where(entities.AgentConfig{TeamID: t.ID}).FirstOrCreate(&agentCfg, entities.AgentConfig{
-		TeamID:                 t.ID,
-		Enabled:                true,
-		ExecutionMode:          entities.AgentModeManaged,
-		AutoTriggerOnConsensus: true,
-		AutoTriggerOnAnomaly:   true,
-		AutoTriggerOnLogSpike:  true,
-		MinOccurrences:         1,
-		CooldownMinutes:        30,
-		RemediationLevel:       entities.RemediationApprovalRequired,
-	})
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/opsway-io/backend/internal/dataplane"
 	"github.com/opsway-io/backend/internal/entities"
+	"github.com/opsway-io/backend/internal/products"
 )
 
 func TestCallPantomathMCP_StreamableHTTPSSE(t *testing.T) {
@@ -41,10 +42,11 @@ func TestCallPantomathMCP_StreamableHTTPSSE(t *testing.T) {
 	defer srv.Close()
 
 	gw := NewGateway(GatewayConfig{
-		LogSearchAgentKey: "pantomath-internal-key",
-		PantomathURL:      srv.URL,
-		PantomathEnabled:  true,
-	}, nil, nil, nil, nil, nil)
+		Products: products.NewRegistry(map[string]products.Endpoint{
+			"pantomath": {URL: srv.URL, InternalKey: "pantomath-internal-key"},
+		}, ""),
+		PantomathEnabled: true,
+	}, nil, nil)
 
 	res, err := gw.CallTool(context.Background(), 42, "pantomath.ask_codebase", map[string]interface{}{
 		"query":   "How is postgres configured?",
@@ -87,9 +89,10 @@ func TestCallLogSearchMCP_PassesTeamTenantHeader(t *testing.T) {
 	defer srv.Close()
 
 	gw := NewGateway(GatewayConfig{
-		LogSearchURL:      srv.URL,
-		LogSearchAgentKey: "test-key",
-	}, nil, nil, nil, nil, nil)
+		Products: products.NewRegistry(map[string]products.Endpoint{
+			"log_search": {URL: srv.URL, InternalKey: "test-key"},
+		}, ""),
+	}, nil, nil)
 
 	res, err := gw.CallTool(context.Background(), 99, "logs.list_services", map[string]interface{}{})
 	if err != nil {
@@ -140,9 +143,10 @@ func TestCallMonitoringMCP_ForwardsToStandaloneMonitoring(t *testing.T) {
 	defer srv.Close()
 
 	gw := NewGateway(GatewayConfig{
-		MonitoringURL:    srv.URL,
-		MonitoringAPIKey: "mon-internal-secret",
-	}, nil, nil, nil, nil, nil)
+		Products: products.NewRegistry(map[string]products.Endpoint{
+			"monitoring": {URL: srv.URL, InternalKey: "mon-internal-secret"},
+		}, ""),
+	}, nil, nil)
 
 	res, err := gw.CallTool(context.Background(), 7, "monitoring.list_active_incidents", map[string]interface{}{"limit": 10})
 	if err != nil {
@@ -162,23 +166,71 @@ func TestCallMonitoringMCP_ForwardsToStandaloneMonitoring(t *testing.T) {
 	}
 }
 
-func TestCallMonitoringMCP_FallsBackToLocalOnFailure(t *testing.T) {
+func TestCallTool_ReportsUnavailableUpstreamAsToolError(t *testing.T) {
 	failingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
 	}))
 	defer failingSrv.Close()
 
 	gw := NewGateway(GatewayConfig{
-		MonitoringURL:    failingSrv.URL,
-		MonitoringAPIKey: "mon-internal-secret",
-	}, nil, nil, nil, nil, nil)
+		Products: products.NewRegistry(map[string]products.Endpoint{
+			"monitoring": {URL: failingSrv.URL, InternalKey: "mon-internal-secret"},
+		}, ""),
+	}, nil, nil)
 
 	res, err := gw.CallTool(context.Background(), 7, "monitoring.list_active_incidents", map[string]interface{}{})
 	if err != nil {
-		t.Fatalf("expected graceful fallback without error, got %v", err)
+		t.Fatalf("expected a tool error result, got %v", err)
 	}
-	if res == nil || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "active_incidents") {
-		t.Fatalf("expected local monolith fallback payload, got %+v", res)
+	if res == nil || !res.IsError || !strings.Contains(res.Content[0].Text, "HTTP 503") {
+		t.Fatalf("expected upstream 503 surfaced as tool error, got %+v", res)
+	}
+}
+
+func TestCallTool_UnknownAndUndeployedProducts(t *testing.T) {
+	gw := NewGateway(GatewayConfig{Products: products.NewRegistry(nil, "")}, nil, nil)
+	res, _ := gw.CallTool(context.Background(), 1, "nope.tool", nil)
+	if !res.IsError || !strings.Contains(res.Content[0].Text, "unknown tool") {
+		t.Fatalf("unexpected result for unknown tool: %+v", res)
+	}
+	res, _ = gw.CallTool(context.Background(), 1, "finops.get_spend", nil)
+	if !res.IsError || !strings.Contains(res.Content[0].Text, "not configured") {
+		t.Fatalf("unexpected result for undeployed product: %+v", res)
+	}
+}
+
+func TestListTools_DiscoversUpstreamAndFallsBack(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer traces-key" || r.Header.Get("X-Opsway-Tenant-ID") != "team_3" {
+			http.Error(w, "bad auth", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"traces.search_traces\"},{\"name\":\"get_trace\"}]}}\n\n"))
+	}))
+	defer upstream.Close()
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 500) }))
+	defer down.Close()
+
+	gw := NewGateway(GatewayConfig{
+		Products: products.NewRegistry(map[string]products.Endpoint{
+			"traces":        {URL: upstream.URL, InternalKey: "traces-key"},
+			"managed_agent": {URL: down.URL, InternalKey: "agents-key"},
+			"pantomath":     {URL: down.URL},
+		}, ""),
+	}, nil, nil)
+
+	names := map[string]bool{}
+	for _, tool := range gw.ListTools(context.Background(), 3) {
+		names[tool.Name] = true
+	}
+	for _, want := range []string{"traces.search_traces", "traces.get_trace", "agents.list_investigations"} {
+		if !names[want] {
+			t.Errorf("expected tool %s, got %v", want, names)
+		}
+	}
+	if names["pantomath.ask_codebase"] {
+		t.Error("pantomath tools must be hidden while Agent Context is disabled")
 	}
 }
 
@@ -206,9 +258,10 @@ func (s *stubDataPlaneRouter) ProxyHTTP(_ context.Context, _ uint, product entit
 
 func TestCallLogSearchMCP_RoutesThroughBYOCTunnel(t *testing.T) {
 	gw := NewGateway(GatewayConfig{
-		LogSearchURL:      "http://should-not-be-called.invalid",
-		LogSearchAgentKey: "agent-key",
-	}, nil, nil, nil, nil, nil)
+		Products: products.NewRegistry(map[string]products.Endpoint{
+			"log_search": {URL: "http://should-not-be-called.invalid", InternalKey: "agent-key"},
+		}, ""),
+	}, nil, nil)
 
 	rpcResp, _ := json.Marshal(map[string]interface{}{
 		"jsonrpc": "2.0",
@@ -254,13 +307,13 @@ func TestCallLogSearchMCP_RoutesThroughBYOCTunnel(t *testing.T) {
 
 func TestTryBYOCMCP_UsesMintedTeamJWTAndNeverLeaksInternalSecrets(t *testing.T) {
 	gw := NewGateway(GatewayConfig{
-		MonitoringURL:     "http://saas-mon.invalid",
-		MonitoringAPIKey:  "super-secret-monitoring-key",
-		LogSearchURL:      "http://saas-logs.invalid",
-		LogSearchAgentKey: "super-secret-agent-key",
-		PantomathURL:      "http://saas-panto.invalid",
-		PantomathEnabled:  true,
-	}, nil, nil, nil, nil, nil)
+		Products: products.NewRegistry(map[string]products.Endpoint{
+			"monitoring": {URL: "http://saas-mon.invalid", InternalKey: "super-secret-monitoring-key"},
+			"log_search": {URL: "http://saas-logs.invalid", InternalKey: "super-secret-agent-key"},
+			"pantomath":  {URL: "http://saas-panto.invalid", InternalKey: "super-secret-agent-key"},
+		}, ""),
+		PantomathEnabled: true,
+	}, nil, nil)
 
 	rpcResp, _ := json.Marshal(map[string]interface{}{
 		"jsonrpc": "2.0",

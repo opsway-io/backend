@@ -30,7 +30,7 @@ type Client struct {
 	cacheTTL    time.Duration
 	JWKS        *JWKSVerifier
 
-	mu         sync.RWMutex
+	mu          sync.RWMutex
 	apiKeyCache map[string]cachedAPIKey
 	quotaCache  map[string]cachedQuota
 }

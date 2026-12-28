@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/opsway-io/backend/internal/entities"
+	"github.com/opsway-io/backend/internal/products"
 	"github.com/opsway-io/backend/pkg/hubsdk"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -94,19 +95,8 @@ func openUsagePullTestDB(t *testing.T) *gorm.DB {
 		&entities.TeamUser{},
 		&entities.TeamInvitation{},
 		&entities.TeamEntitlement{},
-		&entities.Monitor{},
-		&entities.StatusPage{},
-		&entities.StatusPageSubscriber{},
-		&entities.EscalationPolicy{},
-		&entities.Heartbeat{},
-		&entities.Incident{},
-		&entities.NotificationJob{},
 		&entities.ServiceCatalogItem{},
 		&entities.APIKey{},
-		&entities.Report{},
-		&entities.IncidentInvestigation{},
-		&entities.RemediationAction{},
-		&entities.AgentTriggerRule{},
 		&entities.UsageDailyCounter{},
 		&entities.QuotaNotificationState{},
 	); err != nil {
@@ -120,10 +110,6 @@ func TestGetTeamUsage_PullsRemoteMonitoringSnapshotAndFallsBack(t *testing.T) {
 	team := entities.Team{Name: "remote-mon-team", PaymentPlan: entities.PaymentPlanPro}
 	if err := db.Create(&team).Error; err != nil {
 		t.Fatalf("create team: %v", err)
-	}
-	// Seed 1 local monitor so we can distinguish remote (12) vs local fallback (1)
-	if err := db.Create(&entities.Monitor{TeamID: team.ID, Name: "Local Monitor"}).Error; err != nil {
-		t.Fatalf("create local monitor: %v", err)
 	}
 
 	var gotAuth, gotTenant, gotFrom, gotTo string
@@ -173,8 +159,9 @@ func TestGetTeamUsage_PullsRemoteMonitoringSnapshotAndFallsBack(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	svc := NewService(db, nil, nil, "", "fallback-key", "", nil)
-	svc.SetMonitoringConfig(srv.URL, "mon-internal-key")
+	svc := NewService(db, products.NewRegistry(map[string]products.Endpoint{
+		"monitoring": {URL: srv.URL, InternalKey: "mon-internal-key"},
+	}, "fallback-key"), nil)
 
 	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	to := time.Date(2026, 12, 3, 23, 59, 59, 0, time.UTC)
@@ -216,19 +203,22 @@ func TestGetTeamUsage_PullsRemoteMonitoringSnapshotAndFallsBack(t *testing.T) {
 		t.Fatalf("expected 2026-12-02 in timeseries")
 	}
 
-	// Verify seamless fallback to local monolith DB when remote monitoring returns 500
+	// An unreachable Monitoring service reports zero usage rather than
+	// reading stale Hub tables.
 	failingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	defer failingSrv.Close()
 
-	svc.SetMonitoringConfig(failingSrv.URL, "mon-internal-key")
+	svc = NewService(db, products.NewRegistry(map[string]products.Endpoint{
+		"monitoring": {URL: failingSrv.URL, InternalKey: "mon-internal-key"},
+	}, ""), nil)
 	fallbackRes, err := svc.GetTeamUsage(context.Background(), team.ID, from, to)
 	if err != nil {
-		t.Fatalf("GetTeamUsage fallback failed: %v", err)
+		t.Fatalf("GetTeamUsage with unreachable monitoring failed: %v", err)
 	}
-	if fallbackRes.Products.Monitoring.Quotas[0].Used != 1 {
-		t.Fatalf("expected fallback to local monitor count 1, got %v", fallbackRes.Products.Monitoring.Quotas[0].Used)
+	if fallbackRes.Products.Monitoring.Quotas[0].Used != 0 {
+		t.Fatalf("expected zero monitors when monitoring is unreachable, got %v", fallbackRes.Products.Monitoring.Quotas[0].Used)
 	}
 }
 
@@ -271,7 +261,9 @@ func TestFetchPantomathUsageAndPurge_SendInternalAuthHeader(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	svc := NewService(nil, nil, nil, "", "test-internal-key", srv.URL, nil).(*serviceImpl)
+	svc := NewService(nil, products.NewRegistry(map[string]products.Endpoint{
+		"pantomath": {URL: srv.URL, InternalKey: "test-internal-key"},
+	}, ""), nil).(*serviceImpl)
 	res := svc.fetchPantomathUsage(context.Background(), 7)
 	if res == nil {
 		t.Fatalf("expected non-nil pantomath usage response")
@@ -340,7 +332,10 @@ func TestFetchUsage_NoCrossTenantFallbackWhenZero(t *testing.T) {
 	}))
 	defer logSrv.Close()
 
-	svc := NewService(nil, nil, nil, logSrv.URL, "test-key", pantoSrv.URL, nil).(*serviceImpl)
+	svc := NewService(nil, products.NewRegistry(map[string]products.Endpoint{
+		"log_search": {URL: logSrv.URL, InternalKey: "test-key"},
+		"pantomath":  {URL: pantoSrv.URL, InternalKey: "test-key"},
+	}, ""), nil).(*serviceImpl)
 	now := time.Now().UTC()
 
 	pantoRes := svc.fetchPantomathUsage(context.Background(), 42)

@@ -6,7 +6,6 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/authentication"
 	"github.com/opsway-io/backend/internal/billing"
-	"github.com/opsway-io/backend/internal/escalation"
 	"github.com/opsway-io/backend/internal/hubcontrol"
 	"github.com/opsway-io/backend/internal/rest/handlers"
 	mw "github.com/opsway-io/backend/internal/rest/middleware"
@@ -24,7 +23,6 @@ type Handlers struct {
 	TeamService           team.Service
 	UserService           user.Service
 	BillingService        billing.Service
-	EscalationService     escalation.Service
 	LifecyclePublisher    hubcontrol.LifecyclePublisher
 	DataPlaneCleaner      DataPlaneCleaner
 }
@@ -35,10 +33,9 @@ func Register(
 	teamService team.Service,
 	userService user.Service,
 	billingService billing.Service,
-	escalationService escalation.Service,
 	lifecyclePublisher ...hubcontrol.LifecyclePublisher,
 ) *echo.Group {
-	return RegisterWithOptions(e, logger, teamService, userService, billingService, escalationService, nil, lifecyclePublisher...)
+	return RegisterWithOptions(e, logger, teamService, userService, billingService, nil, lifecyclePublisher...)
 }
 
 func RegisterWithOptions(
@@ -47,7 +44,6 @@ func RegisterWithOptions(
 	teamService team.Service,
 	userService user.Service,
 	billingService billing.Service,
-	escalationService escalation.Service,
 	dataPlaneCleaner DataPlaneCleaner,
 	lifecyclePublisher ...hubcontrol.LifecyclePublisher,
 ) *echo.Group {
@@ -59,7 +55,6 @@ func RegisterWithOptions(
 		TeamService:        teamService,
 		UserService:        userService,
 		BillingService:     billingService,
-		EscalationService:  escalationService,
 		LifecyclePublisher: pub,
 		DataPlaneCleaner:   dataPlaneCleaner,
 	}
@@ -102,9 +97,6 @@ func RegisterWithOptions(
 	teamsGroup.GET("/billing/summary", AuthHandler(h.GetBillingSummary))
 	teamsGroup.POST("/billing/addons", AuthHandler(h.PostProductAddon), AllowedRoles(mw.UserRoleOwner))
 	teamsGroup.POST("/billing/resume", AuthHandler(h.PostResumeSubscription), AllowedRoles(mw.UserRoleOwner))
-
-	teamsGroup.GET("/escalation", AuthHandler(h.GetEscalationPolicy), AllowedRoles(mw.UserRoleOwner, mw.UserRoleAdmin))
-	teamsGroup.PUT("/escalation", AuthHandler(h.PutEscalationPolicy), AllowedRoles(mw.UserRoleOwner, mw.UserRoleAdmin))
 
 	return teamsGroup
 }

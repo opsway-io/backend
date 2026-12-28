@@ -10,7 +10,7 @@ import (
 	"github.com/labstack/echo/v4"
 	auth "github.com/opsway-io/backend/internal/authentication"
 	"github.com/opsway-io/backend/internal/entities"
-	"github.com/opsway-io/backend/internal/mcp"
+	"github.com/opsway-io/backend/internal/products"
 	"github.com/opsway-io/backend/internal/rest/controllers"
 	"github.com/opsway-io/backend/internal/rest/helpers"
 	teamMocks "github.com/opsway-io/backend/internal/team/mocks"
@@ -57,22 +57,9 @@ func TestRegister_TeamRootRoutesNotOverwrittenByNotFoundHandler(t *testing.T) {
 		nil,
 		nil,
 		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		"https://status.opsway.eu",
-		nil,
-		mcp.GatewayConfig{},
+		products.NewRegistry(nil, ""),
+		false,
+		"",
 	)
 
 	expected := []struct {
@@ -136,22 +123,9 @@ func TestAuditLogs_RequiresOwnerOrAdminRole(t *testing.T) {
 		nil,
 		nil,
 		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		"https://status.opsway.eu",
-		nil,
-		mcp.GatewayConfig{},
+		products.NewRegistry(nil, ""),
+		false,
+		"",
 	)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/teams/1/audit-logs", nil)
@@ -160,4 +134,17 @@ func TestAuditLogs_RequiresOwnerOrAdminRole(t *testing.T) {
 	e.ServeHTTP(rec, req)
 
 	assert.Equal(t, http.StatusForbidden, rec.Code)
+}
+
+func TestPlatformCatalogIsPublic(t *testing.T) {
+	e := echo.New()
+	e.Validator = helpers.NewValidator()
+	controllers.Register(e, logrus.NewEntry(logrus.New()), nil, nil, nil, &stubAuthService{}, nil, nil, nil, nil, nil, nil, nil, products.NewRegistry(nil, ""), false, "")
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/platform/catalog", nil))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"slug":"log_search"`)
+	assert.Contains(t, rec.Body.String(), `"suites"`)
+	assert.NotContains(t, rec.Body.String(), "UnprefixedUpstreamTools", "internal fields stay out of the API")
 }

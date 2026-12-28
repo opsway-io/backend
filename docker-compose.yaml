@@ -1,4 +1,3 @@
-version: '3.1'
 name: opsway
 
 services:
@@ -16,100 +15,93 @@ services:
     depends_on:
       - postgres
       - redis
-      - ch_server
       - storage
-  scheduler:
+  # Monitoring product, run from the sibling ../monitoring checkout.
+  monitoring:
     image: acim/go-reflex
     restart: unless-stopped
-    command: reflex -r '\.go|\.yaml$' -R '\.data\/' -s -- sh -c 'go run main.go scheduler --config config.compose.yaml'
-    environment:
-      - RACE_DETECTOR=1
+    command: reflex -r '\.go$$' -s -- sh -c 'go run . api'
+    environment: &monitoring-env
+      POSTGRES_DSN: host=postgres user=postgres password=pass dbname=opsway_monitoring port=5432 sslmode=disable
+      CLICKHOUSE_DSN: clickhouse://default:@ch_server:9000/opsway
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      OPSWAY_HUB_URL: http://api:8001
+      OPSWAY_HUB_INTERNAL_KEY: valid_agent_key
+      PORT: "8080"
     volumes:
-      - .:/app
+      - ../monitoring:/app
+    ports:
+      - '127.0.0.1:8081:8080'
     depends_on:
       - postgres
       - redis
-  prober:
-    build:
-      context: .
-      dockerfile: Dockerfile.dev
+      - ch_server
+  monitoring-prober:
+    image: acim/go-reflex
     restart: unless-stopped
-    command: reflex -r '\.go|\.yaml$' -R '\.data\/' -s -- sh -c 'go run main.go prober --config config.compose.yaml'
+    command: reflex -r '\.go$$' -s -- sh -c 'go run . prober'
     environment:
-      - RACE_DETECTOR=1
-      - PROBER_LOCATION=global
+      <<: *monitoring-env
+      PROBER_LOCATION: global
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - .:/app
+      - ../monitoring:/app
     depends_on:
       - redis
       - ch_server
-  prober-eu-central-1:
-    build:
-      context: .
-      dockerfile: Dockerfile.dev
-    restart: unless-stopped
-    command: reflex -r '\.go|\.yaml$' -R '\.data\/' -s -- sh -c 'go run main.go prober --config config.compose.yaml'
-    environment:
-      - RACE_DETECTOR=1
-      - PROBER_LOCATION=eu-central-1
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes:
-      - .:/app
-    depends_on:
-      - redis
-      - ch_server
-  prober-us-east-1:
-    build:
-      context: .
-      dockerfile: Dockerfile.dev
-    restart: unless-stopped
-    command: reflex -r '\.go|\.yaml$' -R '\.data\/' -s -- sh -c 'go run main.go prober --config config.compose.yaml'
-    environment:
-      - RACE_DETECTOR=1
-      - PROBER_LOCATION=us-east-1
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes:
-      - .:/app
-    depends_on:
-      - redis
-      - ch_server
-  alerter:
+  monitoring-scheduler:
     image: acim/go-reflex
     restart: unless-stopped
-    command: reflex -r '\.go|\.yaml$' -R '\.data\/' -s -- sh -c 'go run main.go alerter --config config.compose.yaml'
-    environment:
-      - RACE_DETECTOR=1
+    command: reflex -r '\.go$$' -s -- sh -c 'go run . scheduler'
+    environment: *monitoring-env
     volumes:
-      - .:/app
+      - ../monitoring:/app
     depends_on:
-      - redis
       - postgres
-  heartbeater:
+      - redis
+  monitoring-alerter:
     image: acim/go-reflex
     restart: unless-stopped
-    command: reflex -r '\.go|\.yaml$' -R '\.data\/' -s -- sh -c 'go run main.go heartbeater --config config.compose.yaml'
-    environment:
-      - RACE_DETECTOR=1
+    command: reflex -r '\.go$$' -s -- sh -c 'go run . alerter'
+    environment: *monitoring-env
     volumes:
-      - .:/app
+      - ../monitoring:/app
     depends_on:
-      - redis
       - postgres
-  maintainer:
+      - redis
+  monitoring-heartbeater:
     image: acim/go-reflex
     restart: unless-stopped
-    command: reflex -r '\.go|\.yaml$' -R '\.data\/' -s -- sh -c 'go run main.go maintainer --config config.compose.yaml'
-    environment:
-      - RACE_DETECTOR=1
+    command: reflex -r '\.go$$' -s -- sh -c 'go run . heartbeater'
+    environment: *monitoring-env
     volumes:
-      - .:/app
+      - ../monitoring:/app
     depends_on:
-      - redis
       - postgres
+      - redis
+  monitoring-maintainer:
+    image: acim/go-reflex
+    restart: unless-stopped
+    command: reflex -r '\.go$$' -s -- sh -c 'go run . maintainer'
+    environment: *monitoring-env
+    volumes:
+      - ../monitoring:/app
+    depends_on:
+      - postgres
+      - redis
+  monitoring-report:
+    image: acim/go-reflex
+    restart: unless-stopped
+    command: reflex -r '\.go$$' -s -- sh -c 'go run . report'
+    environment: *monitoring-env
+    volumes:
+      - ../monitoring:/app
+    depends_on:
+      - postgres
+      - redis
+
   mlflow-server:
     image: ghcr.io/mlflow/mlflow:v2.10.2
     restart: unless-stopped
@@ -141,19 +133,6 @@ services:
       - CLICKHOUSE_PORT=8123
     depends_on:
       - mlflow-server
-  report:
-    image: acim/go-reflex
-    restart: unless-stopped
-    command: reflex -r '\.go|\.yaml$' -R '\.data\/' -s -- sh -c 'go run main.go report --config config.compose.yaml'
-    environment:
-      - RACE_DETECTOR=1
-    volumes:
-      - .:/app
-    depends_on:
-      - redis
-      - postgres
-      - ch_server
-
   mockserver:
     image: mccutchen/go-httpbin
     restart: unless-stopped
@@ -170,6 +149,7 @@ services:
       POSTGRES_DB: opsway
     volumes:
       - './.data/postgres:/var/lib/posgresql/data'
+      - './dev/postgres-init.sql:/docker-entrypoint-initdb.d/10-product-databases.sql:ro'
     ports:
       - '127.0.0.1:5432:5432'
 

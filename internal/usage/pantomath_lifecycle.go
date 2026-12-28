@@ -387,8 +387,8 @@ func (g *Guard) purgePantomathProduct(ctx context.Context, teamID uint, product 
 	pantoURL := ""
 	agentKey := ""
 	if svc, ok := g.usageSvc.(*serviceImpl); ok {
-		pantoURL = svc.pantomathURL
-		agentKey = strings.TrimSpace(svc.logSearchAgentKey)
+		pantoURL = svc.products.URL(string(entities.ProductPantomath))
+		agentKey = strings.TrimSpace(svc.productKey(string(entities.ProductPantomath)))
 	}
 	if pantoURL == "" {
 		return false

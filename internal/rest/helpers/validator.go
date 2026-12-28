@@ -1,10 +1,7 @@
 package helpers
 
 import (
-	"reflect"
-
 	"github.com/go-playground/validator"
-	"github.com/opsway-io/backend/internal/probes/http/asserter"
 	"github.com/pkg/errors"
 )
 
@@ -16,12 +13,6 @@ func NewValidator() *Validator {
 	v := validator.New()
 
 	_ = v.RegisterValidation("teamRole", TeamRoleValidator)
-	_ = v.RegisterValidation("monitorFrequency", MonitorFrequencyValidator)
-	_ = v.RegisterValidation("monitorMethod", MonitorMethodValidator)
-	_ = v.RegisterValidation("monitorBodyType", BodyTypeValidator)
-	_ = v.RegisterValidation("monitorState", MonitorStateValidator)
-	_ = v.RegisterValidation("monitorAssertions", MonitorAssertionsValidator)
-	_ = v.RegisterValidation("location", LocationValidator)
 
 	return &Validator{
 		validator: v,
@@ -56,75 +47,8 @@ var AllowedMonitorFrequencies = []uint64{
 	86400, // 1 day
 }
 
-func MonitorFrequencyValidator(fl validator.FieldLevel) bool {
-	for _, frequency := range AllowedMonitorFrequencies {
-		if frequency == fl.Field().Uint() {
-			return true
-		}
-	}
-
-	return false
-}
-
 var AllowedMonitorMethods = []string{"GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "TCP", "ICMP", "DNS", "POSTGRES", "MYSQL", "REDIS", "BROWSER", "WEBSOCKET", "UDP"}
-
-func MonitorMethodValidator(fl validator.FieldLevel) bool {
-	for _, method := range AllowedMonitorMethods {
-		if method == fl.Field().String() {
-			return true
-		}
-	}
-
-	return false
-}
 
 var AllowedBodyTypes = []string{"NONE", "RAW", "JSON", "GRAPHQL", "XML"}
 
-func BodyTypeValidator(fl validator.FieldLevel) bool {
-	for _, bodyType := range AllowedBodyTypes {
-		if bodyType == fl.Field().String() {
-			return true
-		}
-	}
-
-	return false
-}
-
 var AllowedMonitorStates = []string{"ACTIVE", "INACTIVE", "MAINTENANCE"}
-
-func MonitorStateValidator(fl validator.FieldLevel) bool {
-	for _, state := range AllowedMonitorStates {
-		if state == fl.Field().String() {
-			return true
-		}
-	}
-
-	return false
-}
-
-func MonitorAssertionsValidator(fl validator.FieldLevel) bool {
-	v := fl.Field()
-	if v.Kind() == reflect.Slice {
-		a := asserter.New()
-		for i := 0; i < v.Len(); i++ {
-			elem := v.Index(i)
-			if elem.Kind() == reflect.Struct {
-				rule := asserter.Rule{
-					Source:   elem.FieldByName("Source").String(),
-					Property: elem.FieldByName("Property").String(),
-					Operator: elem.FieldByName("Operator").String(),
-					Target:   elem.FieldByName("Target").String(),
-				}
-				if err := a.IsRuleValid(rule); err != nil {
-					return false
-				}
-			}
-		}
-		return true
-	}
-	return false
-}
-
-func LocationValidator(fl validator.FieldLevel) bool {
-	return len(fl.Field().String()) > 0
-}

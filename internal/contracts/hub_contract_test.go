@@ -1,28 +1,26 @@
 package contracts
 
 import (
-	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/labstack/echo/v4"
-	"github.com/opsway-io/backend/internal/entities"
-	"github.com/opsway-io/backend/internal/incident"
 	"github.com/opsway-io/backend/internal/rest/controllers/healthz"
-	"github.com/opsway-io/backend/internal/rest/controllers/incidents"
-	hs "github.com/opsway-io/backend/internal/rest/handlers"
 	"github.com/opsway-io/backend/internal/rest/helpers"
 	"github.com/sirupsen/logrus"
 )
 
 type pactFile struct {
-	Consumer     struct{ Name string `json:"name"` } `json:"consumer"`
-	Provider     struct{ Name string `json:"name"` } `json:"provider"`
+	Consumer struct {
+		Name string `json:"name"`
+	} `json:"consumer"`
+	Provider struct {
+		Name string `json:"name"`
+	} `json:"provider"`
 	Interactions []struct {
 		Description string `json:"description"`
 		Request     struct {
@@ -37,15 +35,6 @@ type pactFile struct {
 	} `json:"interactions"`
 }
 
-type stubIncidentService struct {
-	incident.Service
-	list []entities.Incident
-}
-
-func (s *stubIncidentService) GetByTeamIDPaginated(_ context.Context, _ uint, _, _ *int) (*[]entities.Incident, error) {
-	return &s.list, nil
-}
-
 func TestVerifyHubPactContracts(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "contracts", "pacts", "opsway-frontend-opsway-hub-api.json"))
 	if err != nil {
@@ -57,39 +46,11 @@ func TestVerifyHubPactContracts(t *testing.T) {
 		t.Fatalf("failed to parse pact contract: %v", err)
 	}
 
-	now := time.Now().UTC()
-	resAt := now.Add(-10 * time.Minute)
-	ackAt := now.Add(-15 * time.Minute)
-
 	e := echo.New()
 	e.Validator = helpers.NewValidator()
 	v1 := e.Group("/v1")
 	logger := logrus.New().WithField("test", "pact")
-	healthz.Register(v1, logger)
-
-	incHandlers := &incidents.Handlers{
-		IncidentService: &stubIncidentService{
-			list: []entities.Incident{
-				{
-					ID:             1,
-					TeamID:         1,
-					Title:          "Contract Test Incident",
-					CreatedAt:      now.Add(-20 * time.Minute),
-					Acknowledged:   true,
-					AcknowledgedAt: &ackAt,
-					Resolved:       true,
-					ResolvedAt:     &resAt,
-				},
-			},
-		},
-	}
-	v1.GET("/teams/:teamId/incidents/analytics", func(c echo.Context) error {
-		return incHandlers.GetIncidentAnalytics(hs.AuthenticatedContext{
-			Context: c,
-			Log:     logger,
-			UserID:  1,
-		})
-	})
+	healthz.Register(v1, logger, nil, nil)
 
 	for _, inter := range pact.Interactions {
 		t.Run(inter.Description, func(t *testing.T) {

@@ -25,7 +25,7 @@ type ProductSessionClaims struct {
 }
 
 type Identity struct {
-	AuthMethod      string                      // "jwt" | "api_key" | "internal"
+	AuthMethod      string // "jwt" | "api_key" | "internal"
 	UserID          uint
 	TeamID          uint
 	TenantID        string

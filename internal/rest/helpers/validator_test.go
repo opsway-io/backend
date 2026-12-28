@@ -3,41 +3,18 @@ package helpers
 import (
 	"testing"
 
+	"github.com/opsway-io/backend/internal/entities"
 	"github.com/stretchr/testify/assert"
 )
 
-type testStruct struct {
-	Locations []string `validate:"required,dive,location"`
-	Frequency uint64   `validate:"required,monitorFrequency"`
+type roleStruct struct {
+	Role entities.TeamRole `validate:"required,teamRole"`
 }
 
-func TestValidators(t *testing.T) {
+func TestTeamRoleValidator(t *testing.T) {
 	v := NewValidator()
-
-	t.Run("valid locations and frequency", func(t *testing.T) {
-		s := testStruct{
-			Locations: []string{"global", "us-east"},
-			Frequency: 60,
-		}
-		err := v.Validate(s)
-		assert.NoError(t, err)
-	})
-
-	t.Run("empty location invalid", func(t *testing.T) {
-		s := testStruct{
-			Locations: []string{""},
-			Frequency: 60,
-		}
-		err := v.Validate(s)
-		assert.Error(t, err)
-	})
-
-	t.Run("invalid frequency", func(t *testing.T) {
-		s := testStruct{
-			Locations: []string{"global"},
-			Frequency: 45, // not in AllowedMonitorFrequencies
-		}
-		err := v.Validate(s)
-		assert.Error(t, err)
-	})
+	for _, role := range []entities.TeamRole{entities.TeamRoleOwner, entities.TeamRoleAdmin, entities.TeamRoleMember} {
+		assert.NoError(t, v.Validate(roleStruct{Role: role}), role)
+	}
+	assert.Error(t, v.Validate(roleStruct{Role: "SUPERUSER"}))
 }

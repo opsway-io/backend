@@ -1,43 +1,43 @@
 package suite
 
 import (
+	"net/http"
+
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/apikey"
 	"github.com/opsway-io/backend/internal/catalog"
 	"github.com/opsway-io/backend/internal/entities"
 	"github.com/opsway-io/backend/internal/entitlement"
 	"github.com/opsway-io/backend/internal/hubcontrol"
-	"github.com/opsway-io/backend/internal/investigation"
 	"github.com/opsway-io/backend/internal/mcp"
 	"github.com/opsway-io/backend/internal/notification/email"
+	"github.com/opsway-io/backend/internal/products"
 	"github.com/opsway-io/backend/internal/rest/handlers"
 	mw "github.com/opsway-io/backend/internal/rest/middleware"
 	"github.com/opsway-io/backend/internal/team"
 	"github.com/opsway-io/backend/internal/usage"
 	"github.com/opsway-io/backend/internal/user"
 	"github.com/sirupsen/logrus"
-	"net/http"
 )
 
 type Handlers struct {
-	InvestigationService investigation.Service
-	EntitlementService   entitlement.Service
-	CatalogService       catalog.Service
-	TeamService          team.Service
-	UserService          user.Service
-	EmailSender          email.Sender
-	LifecyclePublisher   hubcontrol.LifecyclePublisher
-	MCPGateway           mcp.Gateway
-	DataPlaneRouter      mcp.DataPlaneRouter
-	BYOCTokenMinter      mcp.TokenMinter
-	ApiKeyService        apikey.Service
-	UsageService         usage.Service
-	UsageGuard           *usage.Guard
-	InternalAgentKey     string
-	PantomathURL         string
-	// AgentsURL is the standalone Autonomous Agents service (opsway_agents). When set, internal
-	// agent triggers/events are proxied there so a single trigger/investigation store is used.
-	AgentsURL        string
+	EntitlementService entitlement.Service
+	CatalogService     catalog.Service
+	TeamService        team.Service
+	UserService        user.Service
+	EmailSender        email.Sender
+	LifecyclePublisher hubcontrol.LifecyclePublisher
+	MCPGateway         mcp.Gateway
+	DataPlaneRouter    mcp.DataPlaneRouter
+	BYOCTokenMinter    mcp.TokenMinter
+	ApiKeyService      apikey.Service
+	UsageService       usage.Service
+	UsageGuard         *usage.Guard
+	// InternalAgentKey is the legacy shared internal key, accepted inbound
+	// until every product has its own key.
+	InternalAgentKey string
+	// Products locates product services and their internal keys.
+	Products         *products.Registry
 	TelegramBotToken string
 	Logger           *logrus.Entry
 	httpClient       *http.Client
@@ -47,7 +47,6 @@ func Register(
 	root *echo.Group,
 	teamGroup *echo.Group,
 	logger *logrus.Entry,
-	investigationService investigation.Service,
 	entitlementService entitlement.Service,
 	catalogService catalog.Service,
 	teamService team.Service,
@@ -59,28 +58,24 @@ func Register(
 	usageService usage.Service,
 	usageGuard *usage.Guard,
 	internalAgentKey string,
-	pantomathURL string,
+	productRegistry *products.Registry,
 	productGuard func(entities.ProductSlug) func(echo.HandlerFunc) echo.HandlerFunc,
 	sessionMiddlewares ...echo.MiddlewareFunc,
 ) *Handlers {
-	if pantomathURL == "" {
-		pantomathURL = "http://pantomath.pantomath.svc.cluster.local:8000"
-	}
 	h := &Handlers{
-		InvestigationService: investigationService,
-		EntitlementService:   entitlementService,
-		CatalogService:       catalogService,
-		TeamService:          teamService,
-		UserService:          userService,
-		EmailSender:          emailSender,
-		LifecyclePublisher:   lifecyclePublisher,
-		MCPGateway:           mcpGateway,
-		ApiKeyService:        apiKeyService,
-		UsageService:         usageService,
-		UsageGuard:           usageGuard,
-		InternalAgentKey:     internalAgentKey,
-		PantomathURL:         pantomathURL,
-		Logger:               logger,
+		EntitlementService: entitlementService,
+		CatalogService:     catalogService,
+		TeamService:        teamService,
+		UserService:        userService,
+		EmailSender:        emailSender,
+		LifecyclePublisher: lifecyclePublisher,
+		MCPGateway:         mcpGateway,
+		ApiKeyService:      apiKeyService,
+		UsageService:       usageService,
+		UsageGuard:         usageGuard,
+		InternalAgentKey:   internalAgentKey,
+		Products:           productRegistry,
+		Logger:             logger,
 	}
 
 	AuthHandler := handlers.AuthenticatedHandlerFactory(logger)
@@ -100,9 +95,6 @@ func Register(
 		mcpToolsSession = sessionMiddlewares[0](mcpToolsSession)
 	}
 	root.GET("/mcp/tools", h.GetMCPToolsWithApiKeyOrSession(mcpToolsSession))
-
-	// BYOA External Agent Callback (authenticated via investigation UUID & team/incident)
-	root.POST("/teams/:teamId/incidents/:incidentId/investigations/:uuid/callback", h.PostByoaCallback)
 
 	// Attach productGuard as route-level middleware instead of teamGroup.Group("", ...)
 	// because Echo's empty-prefix Group registers NotFoundHandler on /v1/teams/:teamId,
@@ -142,18 +134,18 @@ func Register(
 	teamGroup.PUT("/service-catalog/:serviceId", AuthHandler(h.PutServiceCatalogItem), adminOnly)
 	teamGroup.DELETE("/service-catalog/:serviceId", AuthHandler(h.DeleteServiceCatalogItem), adminOnly)
 
-	// Autonomous Agent Configuration & Multi-Product Trigger Rules
-	teamGroup.GET("/agent-config", AuthHandler(h.GetAgentConfig), agentMW...)
-	teamGroup.PUT("/agent-config", AuthHandler(h.PutAgentConfig), withAdmin(agentMW...)...)
-	teamGroup.POST("/agent-config/test-notification", AuthHandler(h.PostTestAgentNotification), withAdmin(agentMW...)...)
-	teamGroup.GET("/agent-triggers", AuthHandler(h.GetAgentTriggers), agentMW...)
-	teamGroup.POST("/agent-triggers", AuthHandler(h.PostAgentTrigger), withAdmin(agentMW...)...)
-	teamGroup.PUT("/agent-triggers/:ruleId", AuthHandler(h.PutAgentTrigger), withAdmin(agentMW...)...)
-	teamGroup.DELETE("/agent-triggers/:ruleId", AuthHandler(h.DeleteAgentTrigger), withAdmin(agentMW...)...)
+	// Autonomous Agents (owned by the agents product; forwarded with Hub guards applied)
+	teamGroup.GET("/agent-config", AuthHandler(h.ForwardTeamToAgents), agentMW...)
+	teamGroup.PUT("/agent-config", AuthHandler(h.ForwardTeamToAgents), withAdmin(agentMW...)...)
+	teamGroup.POST("/agent-config/test-notification", AuthHandler(h.ForwardTeamToAgents), withAdmin(agentMW...)...)
+	teamGroup.GET("/agent-triggers", AuthHandler(h.ForwardTeamToAgents), agentMW...)
+	teamGroup.POST("/agent-triggers", AuthHandler(h.ForwardTeamToAgents), withAdmin(agentMW...)...)
+	teamGroup.PUT("/agent-triggers/:ruleId", AuthHandler(h.ForwardTeamToAgents), withAdmin(agentMW...)...)
+	teamGroup.DELETE("/agent-triggers/:ruleId", AuthHandler(h.ForwardTeamToAgents), withAdmin(agentMW...)...)
 
 	// Allow both scoped Team API Keys ("Bearer opsway_...") and authenticated user sessions on /agent-events
 	if len(sessionMiddlewares) > 0 {
-		wrappedSession := AuthHandler(h.PostTeamAgentEvent)
+		wrappedSession := AuthHandler(h.ForwardTeamToAgents)
 		for i := len(agentMW) - 1; i >= 0; i-- {
 			wrappedSession = agentMW[i](wrappedSession)
 		}
@@ -162,7 +154,7 @@ func Register(
 		}
 		root.POST("/teams/:teamId/agent-events", h.PostTeamAgentEventWithApiKeyOrSession(wrappedSession))
 	} else {
-		teamGroup.POST("/agent-events", AuthHandler(h.PostTeamAgentEvent), agentMW...)
+		teamGroup.POST("/agent-events", AuthHandler(h.ForwardTeamToAgents), agentMW...)
 	}
 
 	// Hub Suite Overview (aggregates Hub-owned metadata & usage without coupling UI to Monitoring endpoints)
@@ -179,11 +171,11 @@ func Register(
 	root.GET("/internal/teams/:teamId/integrations", h.GetInternalTeamIntegrations)
 
 	// Incident Investigations & Remediation Actions
-	teamGroup.GET("/investigations", AuthHandler(h.GetTeamInvestigations), agentMW...)
-	teamGroup.GET("/incidents/:incidentId/investigations", AuthHandler(h.GetIncidentInvestigations), agentMW...)
-	teamGroup.POST("/incidents/:incidentId/investigations", AuthHandler(h.PostTriggerInvestigation), agentMW...)
-	teamGroup.POST("/investigations/:investigationId/remediations/:actionId/approve", AuthHandler(h.PostApproveRemediation), withAdmin(agentMW...)...)
-	teamGroup.POST("/investigations/:investigationId/remediations/:actionId/reject", AuthHandler(h.PostRejectRemediation), withAdmin(agentMW...)...)
+	teamGroup.GET("/investigations", AuthHandler(h.ForwardTeamToAgents), agentMW...)
+	teamGroup.GET("/incidents/:incidentId/investigations", AuthHandler(h.ForwardTeamToAgents), agentMW...)
+	teamGroup.POST("/incidents/:incidentId/investigations", AuthHandler(h.ForwardTeamToAgents), agentMW...)
+	teamGroup.POST("/investigations/:investigationId/remediations/:actionId/approve", AuthHandler(h.ForwardTeamToAgents), withAdmin(agentMW...)...)
+	teamGroup.POST("/investigations/:investigationId/remediations/:actionId/reject", AuthHandler(h.ForwardTeamToAgents), withAdmin(agentMW...)...)
 
 	// Log-Search Federation Proxy for Dashboard / Service Auto-Discovery
 	teamGroup.GET("/logs/services", AuthHandler(h.GetLogSearchServices), logSearchMW...)

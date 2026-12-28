@@ -3,7 +3,6 @@ package suite
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -55,13 +54,17 @@ type InternalUsageIngestRequest struct {
 }
 
 func (h *Handlers) requireInternalControlAuth(c echo.Context) bool {
-	expectedKey := strings.TrimSpace(h.InternalAgentKey)
-	if expectedKey == "" {
+	authHeader := strings.TrimSpace(c.Request().Header.Get("Authorization"))
+	if !strings.HasPrefix(authHeader, "Bearer ") {
 		return false
 	}
-	authHeader := strings.TrimSpace(c.Request().Header.Get("Authorization"))
-	expected := "Bearer " + expectedKey
-	return subtle.ConstantTimeCompare([]byte(authHeader), []byte(expected)) == 1
+	return h.isInternalKey(strings.TrimPrefix(authHeader, "Bearer "))
+}
+
+// isInternalKey accepts any product's own internal key, plus the legacy
+// shared key while products migrate to per-product keys.
+func (h *Handlers) isInternalKey(token string) bool {
+	return h.Products.IsInternalKey(token, h.InternalAgentKey)
 }
 
 func parseTenantOrTeamID(teamID uint, tenant string) uint {

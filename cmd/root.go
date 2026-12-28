@@ -6,18 +6,16 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/mcuadros/go-defaults"
 	auth "github.com/opsway-io/backend/internal/authentication"
 	"github.com/opsway-io/backend/internal/billing"
-	"github.com/opsway-io/backend/internal/connectors/clickhouse"
 	"github.com/opsway-io/backend/internal/connectors/postgres"
 	"github.com/opsway-io/backend/internal/connectors/redis"
 	logger_pkg "github.com/opsway-io/backend/internal/logger"
 	"github.com/opsway-io/backend/internal/notification/email"
-	"github.com/opsway-io/backend/internal/probes/http"
+	"github.com/opsway-io/backend/internal/products"
 	"github.com/opsway-io/backend/internal/rest"
 	"github.com/opsway-io/backend/internal/rest/controllers/authentication"
 	"github.com/opsway-io/backend/internal/storage"
@@ -33,44 +31,37 @@ import (
 
 var cfgFile string
 
-type ReportConfig struct {
-	Concurrency int `mapstructure:"concurrency" default:"5"`
-}
-
 type Config struct {
 	Log            LogConfig                             `mapstructure:"log"`
 	Postgres       postgres.Config                       `mapstructure:"postgres"`
-	Clickhouse     clickhouse.Config                     `mapstructure:"clickhouse"`
 	Redis          redis.Config                          `mapstructure:"redis"`
 	REST           rest.Config                           `mapstructure:"rest"`
 	Authentication auth.Config                           `mapstructure:"authentication"`
 	OAuth          *authentication.OAuthConfig           `mapstructure:"oauth"`
 	ObjectStorage  storage.ObjectStorageRepositoryConfig `mapstructure:"object_storage"`
-	Prober         ProberConfig                          `mapstructure:"prober"`
-	HTTPProbe      http.Config                           `mapstructure:"http_probe"`
 	Email          email.Config                          `mapstructure:"email"`
 	Team           team.Config                           `mapstructure:"team"`
 	User           user.Config                           `mapstructure:"user"`
 	Stripe         billing.Config                        `mapstructure:"stripe"`
-	Report         ReportConfig                          `mapstructure:"report"`
-	StatusPage     StatusPageConfig                      `mapstructure:"status_page"`
-	Forecaster     ForecasterConfig                      `mapstructure:"forecaster"`
-	Monitoring     MonitoringConfig                      `mapstructure:"monitoring"`
-	LogSearch      LogSearchConfig                       `mapstructure:"log_search"`
-	Pantomath      PantomathConfig                       `mapstructure:"pantomath"`
-	Agents         AgentsServiceConfig                   `mapstructure:"agents"`
-	Traces         TracesServiceConfig                   `mapstructure:"traces"`
-	Incidents      IncidentsServiceConfig                `mapstructure:"incidents"`
-	Runbooks       RunbooksServiceConfig                 `mapstructure:"runbooks"`
-	Changes        ChangesServiceConfig                  `mapstructure:"changes"`
-	Clusters       ClustersServiceConfig                 `mapstructure:"clusters"`
-	LLM            LLMServiceConfig                      `mapstructure:"llm"`
-	FinOps         FinOpsServiceConfig                   `mapstructure:"finops"`
-	Security       SecurityServiceConfig                 `mapstructure:"security"`
-	Agent          AgentRunnerConfig                     `mapstructure:"agent"`
 	Platform       PlatformConfig                        `mapstructure:"platform"`
 	Telegram       TelegramConfig                        `mapstructure:"telegram"`
 	Twilio         TwilioConfig                          `mapstructure:"twilio"`
+
+	// Product services, keyed by the config section names used in
+	// config.yaml. Each may set its own internal_key; products without one
+	// fall back to log_search.agent_api_key, the legacy shared key.
+	Monitoring ProductServiceConfig `mapstructure:"monitoring"`
+	LogSearch  LogSearchConfig      `mapstructure:"log_search"`
+	Pantomath  PantomathConfig      `mapstructure:"pantomath"`
+	Agents     ProductServiceConfig `mapstructure:"agents"`
+	Traces     ProductServiceConfig `mapstructure:"traces"`
+	Incidents  ProductServiceConfig `mapstructure:"incidents"`
+	Runbooks   ProductServiceConfig `mapstructure:"runbooks"`
+	Changes    ProductServiceConfig `mapstructure:"changes"`
+	Clusters   ProductServiceConfig `mapstructure:"clusters"`
+	LLM        ProductServiceConfig `mapstructure:"llm"`
+	FinOps     ProductServiceConfig `mapstructure:"finops"`
+	Security   ProductServiceConfig `mapstructure:"security"`
 }
 
 type TelegramConfig struct {
@@ -87,113 +78,45 @@ type PlatformConfig struct {
 	Owners []string `mapstructure:"owners"`
 }
 
-type MonitoringConfig struct {
-	URL         string `mapstructure:"url" default:""`
+// ProductServiceConfig points Hub at a product API inside the cluster.
+type ProductServiceConfig struct {
+	URL string `mapstructure:"url" default:""`
+	// InternalKey is the product's OPSWAY_HUB_INTERNAL_KEY.
 	InternalKey string `mapstructure:"internal_key" default:""`
-}
-
-func (c MonitoringConfig) EffectiveInternalKey(fallback string) string {
-	if strings.TrimSpace(c.InternalKey) != "" {
-		return strings.TrimSpace(c.InternalKey)
-	}
-	return strings.TrimSpace(fallback)
 }
 
 type LogSearchConfig struct {
 	URL         string `mapstructure:"url" default:"http://log-search.log-search.svc.cluster.local:8080"`
 	PublicURL   string `mapstructure:"public_url" default:"https://logs.opsway.eu"`
+	InternalKey string `mapstructure:"internal_key" default:""`
+	// AgentAPIKey is the legacy key shared by every product.
 	AgentAPIKey string `mapstructure:"agent_api_key" default:""`
 	IngestKey   string `mapstructure:"ingest_api_key" default:""`
 }
 
 type PantomathConfig struct {
-	Enabled bool   `mapstructure:"enabled" default:"true"`
-	URL     string `mapstructure:"url" default:"http://pantomath.pantomath.svc.cluster.local:8000"`
+	Enabled     bool   `mapstructure:"enabled" default:"true"`
+	URL         string `mapstructure:"url" default:"http://pantomath.pantomath.svc.cluster.local:8000"`
+	InternalKey string `mapstructure:"internal_key" default:""`
 }
 
-// AgentsServiceConfig points Hub at the standalone Autonomous Agents product (opsway_agents).
-// When URL is set, Hub proxies agent triggers/events, pulls usage, and federates agents.* MCP tools.
-type AgentsServiceConfig struct {
-	URL string `mapstructure:"url" default:""`
-}
-
-// TracesServiceConfig points Hub at the standalone Distributed Tracing & APM product (opsway_traces).
-type TracesServiceConfig struct {
-	URL string `mapstructure:"url" default:""`
-}
-
-// IncidentsServiceConfig points Hub at the standalone On-Call & Incident Response product (opsway_incidents).
-type IncidentsServiceConfig struct {
-	URL string `mapstructure:"url" default:""`
-}
-
-// RunbooksServiceConfig points Hub at the standalone Executable Runbooks product (opsway_runbooks).
-type RunbooksServiceConfig struct {
-	URL string `mapstructure:"url" default:""`
-}
-
-// ChangesServiceConfig points Hub at the standalone Change Intelligence product (opsway_changes).
-type ChangesServiceConfig struct {
-	URL string `mapstructure:"url" default:""`
-}
-
-// ClustersServiceConfig points Hub at the standalone Kubernetes & Cluster Insights product (opsway_clusters).
-type ClustersServiceConfig struct {
-	URL string `mapstructure:"url" default:""`
-}
-
-// LLMServiceConfig points Hub at the standalone AI Gateway & LLM Observability product (opsway_llm).
-type LLMServiceConfig struct {
-	URL string `mapstructure:"url" default:""`
-}
-
-// FinOpsServiceConfig points Hub at the standalone Cloud & Kubernetes FinOps product (opsway_finops).
-type FinOpsServiceConfig struct {
-	URL string `mapstructure:"url" default:""`
-}
-
-// SecurityServiceConfig points Hub at the standalone Runtime-Aware Security & Posture product (opsway_security).
-type SecurityServiceConfig struct {
-	URL string `mapstructure:"url" default:""`
-}
-
-type AgentRunnerConfig struct {
-	LLMBaseURL string `mapstructure:"llm_base_url" default:"http://localhost:11434/v1"`
-	LLMAPIKey  string `mapstructure:"llm_api_key" default:""`
-	LLMModel   string `mapstructure:"llm_model" default:"qwen2.5-3b-instruct"`
-}
-
-type ForecasterConfig struct {
-	Enabled                 bool   `mapstructure:"enabled" default:"false"`
-	URL                     string `mapstructure:"url" default:"http://forecaster-api:8000/predict"`
-	AnomalyStreakThreshold  int64  `mapstructure:"anomaly_streak_threshold" default:"5"`
-	AnomalyResolveThreshold int64  `mapstructure:"anomaly_resolve_threshold" default:"5"`
-	AnomalyCooldownSeconds  int    `mapstructure:"anomaly_cooldown_seconds" default:"900"`
-}
-
-func (c ForecasterConfig) streakThreshold() int64 {
-	if c.AnomalyStreakThreshold > 0 {
-		return c.AnomalyStreakThreshold
+// productEndpoints maps catalog slugs to their configured endpoints.
+func (c *Config) productEndpoints() map[string]products.Endpoint {
+	ep := func(url, key string) products.Endpoint { return products.Endpoint{URL: url, InternalKey: key} }
+	return map[string]products.Endpoint{
+		"monitoring":    ep(c.Monitoring.URL, c.Monitoring.InternalKey),
+		"log_search":    ep(c.LogSearch.URL, c.LogSearch.InternalKey),
+		"pantomath":     ep(c.Pantomath.URL, c.Pantomath.InternalKey),
+		"managed_agent": ep(c.Agents.URL, c.Agents.InternalKey),
+		"traces":        ep(c.Traces.URL, c.Traces.InternalKey),
+		"incidents":     ep(c.Incidents.URL, c.Incidents.InternalKey),
+		"runbooks":      ep(c.Runbooks.URL, c.Runbooks.InternalKey),
+		"changes":       ep(c.Changes.URL, c.Changes.InternalKey),
+		"clusters":      ep(c.Clusters.URL, c.Clusters.InternalKey),
+		"llm":           ep(c.LLM.URL, c.LLM.InternalKey),
+		"finops":        ep(c.FinOps.URL, c.FinOps.InternalKey),
+		"security":      ep(c.Security.URL, c.Security.InternalKey),
 	}
-	return 5
-}
-
-func (c ForecasterConfig) resolveThreshold() int64 {
-	if c.AnomalyResolveThreshold > 0 {
-		return c.AnomalyResolveThreshold
-	}
-	return 5
-}
-
-func (c ForecasterConfig) cooldownDuration() time.Duration {
-	if c.AnomalyCooldownSeconds > 0 {
-		return time.Duration(c.AnomalyCooldownSeconds) * time.Second
-	}
-	return 15 * time.Minute
-}
-
-type StatusPageConfig struct {
-	BaseURL string `mapstructure:"base_url" default:"https://status.opsway.eu"`
 }
 
 var validate = validator.New()

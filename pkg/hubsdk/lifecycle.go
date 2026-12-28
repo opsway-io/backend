@@ -25,12 +25,12 @@ type LifecycleHandlers struct {
 }
 
 // SubscribeLifecycle starts:
-// 1. A durable shared Redis Streams consumer group ("product-<productGroup>") for destructive
-//    once-per-product hooks (hub.team.deleted, hub.user.deleted), only ACKing on success,
-//    plus a periodic XAUTOCLAIM PEL recovery loop so crashed handlers retry cleanly up to a max delivery cap.
-// 2. A per-instance tailer (XREAD) for local in-memory cache invalidation
-//    (hub.entitlement.changed, hub.apikey.revoked, hub.team.deleted) so EVERY replica
-//    immediately evicts its cache on multi-replica deployments.
+//  1. A durable shared Redis Streams consumer group ("product-<productGroup>") for destructive
+//     once-per-product hooks (hub.team.deleted, hub.user.deleted), only ACKing on success,
+//     plus a periodic XAUTOCLAIM PEL recovery loop so crashed handlers retry cleanly up to a max delivery cap.
+//  2. A per-instance tailer (XREAD) for local in-memory cache invalidation
+//     (hub.entitlement.changed, hub.apikey.revoked, hub.team.deleted) so EVERY replica
+//     immediately evicts its cache on multi-replica deployments.
 func (c *Client) SubscribeLifecycle(ctx context.Context, rdb *redis.Client, productGroup string, consumerName string, handlers LifecycleHandlers) {
 	if rdb == nil || strings.TrimSpace(productGroup) == "" {
 		return

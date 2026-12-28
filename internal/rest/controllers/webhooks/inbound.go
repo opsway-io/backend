@@ -1,39 +1,13 @@
 package webhooks
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/labstack/echo/v4"
-	"github.com/opsway-io/backend/internal/entities"
 )
-
-func (h *Handlers) resolveMatchingOpenIncidents(ctx context.Context, teamID uint, title string) bool {
-	resolvedFlag := false
-	offset := 0
-	limit := 100
-	openList, err := h.IncidentService.GetByTeamIDAndStatusPaginated(ctx, teamID, &resolvedFlag, &offset, &limit)
-	if err != nil || openList == nil {
-		return false
-	}
-	matched := false
-	now := time.Now()
-	for i := range *openList {
-		inc := (*openList)[i]
-		if !inc.Resolved && strings.EqualFold(strings.TrimSpace(inc.Title), strings.TrimSpace(title)) {
-			inc.Resolved = true
-			inc.ResolvedAt = &now
-			_ = h.IncidentService.Update(ctx, &inc)
-			matched = true
-		}
-	}
-	return matched
-}
 
 type PrometheusAlert struct {
 	Status      string            `json:"status"` // firing or resolved
@@ -44,9 +18,9 @@ type PrometheusAlert struct {
 }
 
 type PrometheusAlertmanagerPayload struct {
-	Receiver string             `json:"receiver"`
-	Status   string             `json:"status"` // firing or resolved
-	Alerts   []PrometheusAlert  `json:"alerts"`
+	Receiver string            `json:"receiver"`
+	Status   string            `json:"status"` // firing or resolved
+	Alerts   []PrometheusAlert `json:"alerts"`
 }
 
 type CloudWatchAlarmPayload struct {
@@ -66,150 +40,103 @@ type GenericInboundAlertPayload struct {
 }
 
 func (h *Handlers) PostPrometheusWebhook(c echo.Context) error {
-	teamIDStr := c.Param("teamId")
-	teamID, err := strconv.ParseUint(teamIDStr, 10, 32)
+	teamID, err := h.authorizeAlertWebhook(c)
 	if err != nil {
-		return c.String(http.StatusBadRequest, "invalid team id")
+		return err
 	}
-
-	_, err = h.TeamService.GetByID(c.Request().Context(), uint(teamID))
-	if err != nil {
-		c.Logger().Errorf("failed to fetch team %d: %v", teamID, err)
-		return c.String(http.StatusNotFound, "team not found")
-	}
-
 	var payload PrometheusAlertmanagerPayload
 	if err := json.NewDecoder(c.Request().Body).Decode(&payload); err != nil {
-		c.Logger().Errorf("failed to decode prometheus payload: %v", err)
-		return c.String(http.StatusBadRequest, "invalid payload")
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid payload")
 	}
-
-	for _, alert := range payload.Alerts {
-		alertName := alert.Labels["alertname"]
-		if alertName == "" {
-			alertName = "Alertmanager Notification"
+	for _, a := range payload.Alerts {
+		name := a.Labels["alertname"]
+		if name == "" {
+			name = "Alertmanager Notification"
 		}
-
-		desc := formatPrometheusIncidentDescription(alert, payload.Status)
-		isResolved := strings.ToLower(alert.Status) == "resolved" || strings.ToLower(payload.Status) == "resolved"
-
-		incTitle := "Prometheus: " + alertName
-		if isResolved {
-			if h.resolveMatchingOpenIncidents(c.Request().Context(), uint(teamID), incTitle) {
-				continue
-			}
-			continue
+		status := ""
+		if strings.EqualFold(a.Status, "resolved") || strings.EqualFold(payload.Status, "resolved") {
+			status = "resolved"
 		}
-
-		inc := entities.Incident{
-			TeamID:      uint(teamID),
-			Title:       incTitle,
-			Description: &desc,
-			Resolved:    false,
-		}
-
-		if err := h.IncidentService.Create(c.Request().Context(), &[]entities.Incident{inc}); err != nil {
-			c.Logger().Errorf("failed to create incident for prometheus alert: %v", err)
+		if err := h.forwardAlert(c.Request().Context(), teamID, alert{
+			Title:         "Prometheus: " + name,
+			Summary:       formatPrometheusIncidentDescription(a, payload.Status),
+			Severity:      severityFromLabel(a.Labels["severity"]),
+			SourceProduct: "prometheus",
+			SourceRef:     sourceRef("prometheus", name+"/"+a.Labels["instance"]),
+			ServiceName:   firstLabel(a.Labels, "service", "job", "app"),
+			Status:        status,
+		}); err != nil {
+			return err
 		}
 	}
-
 	return c.String(http.StatusOK, "ok")
 }
 
 func (h *Handlers) PostCloudWatchWebhook(c echo.Context) error {
-	teamIDStr := c.Param("teamId")
-	teamID, err := strconv.ParseUint(teamIDStr, 10, 32)
+	teamID, err := h.authorizeAlertWebhook(c)
 	if err != nil {
-		return c.String(http.StatusBadRequest, "invalid team id")
+		return err
 	}
-
-	_, err = h.TeamService.GetByID(c.Request().Context(), uint(teamID))
-	if err != nil {
-		c.Logger().Errorf("failed to fetch team %d: %v", teamID, err)
-		return c.String(http.StatusNotFound, "team not found")
-	}
-
 	var payload CloudWatchAlarmPayload
 	if err := json.NewDecoder(c.Request().Body).Decode(&payload); err != nil {
-		c.Logger().Errorf("failed to decode cloudwatch payload: %v", err)
-		return c.String(http.StatusBadRequest, "invalid payload")
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid payload")
 	}
-
-	isResolved := payload.NewStateValue == "OK"
-	desc := formatCloudWatchIncidentDescription(payload)
-
-	incTitle := "AWS CloudWatch: " + payload.AlarmName
-	if isResolved {
-		_ = h.resolveMatchingOpenIncidents(c.Request().Context(), uint(teamID), incTitle)
-		return c.String(http.StatusOK, "ok")
+	status := ""
+	if payload.NewStateValue == "OK" {
+		status = "resolved"
 	}
-
-	inc := entities.Incident{
-		TeamID:      uint(teamID),
-		Title:       incTitle,
-		Description: &desc,
-		Resolved:    false,
+	if err := h.forwardAlert(c.Request().Context(), teamID, alert{
+		Title:         "AWS CloudWatch: " + payload.AlarmName,
+		Summary:       formatCloudWatchIncidentDescription(payload),
+		SourceProduct: "cloudwatch",
+		SourceRef:     sourceRef("cloudwatch", payload.Region+"/"+payload.AlarmName),
+		Status:        status,
+	}); err != nil {
+		return err
 	}
-
-	if err := h.IncidentService.Create(c.Request().Context(), &[]entities.Incident{inc}); err != nil {
-		c.Logger().Errorf("failed to create incident for cloudwatch alert: %v", err)
-		return c.String(http.StatusInternalServerError, "failed to create incident")
-	}
-
 	return c.String(http.StatusOK, "ok")
 }
 
 func (h *Handlers) PostGenericInboundWebhook(c echo.Context) error {
-	teamIDStr := c.Param("teamId")
-	teamID, err := strconv.ParseUint(teamIDStr, 10, 32)
+	teamID, err := h.authorizeAlertWebhook(c)
 	if err != nil {
-		return c.String(http.StatusBadRequest, "invalid team id")
+		return err
 	}
-
-	_, err = h.TeamService.GetByID(c.Request().Context(), uint(teamID))
-	if err != nil {
-		c.Logger().Errorf("failed to fetch team %d: %v", teamID, err)
-		return c.String(http.StatusNotFound, "team not found")
-	}
-
 	var payload GenericInboundAlertPayload
 	if err := json.NewDecoder(c.Request().Body).Decode(&payload); err != nil {
-		c.Logger().Errorf("failed to decode generic inbound payload: %v", err)
-		return c.String(http.StatusBadRequest, "invalid payload")
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid payload")
 	}
-
 	if payload.Title == "" {
 		payload.Title = "External Monitoring Alert"
 	}
-
-	source := "External"
-	if payload.Source != "" {
-		source = payload.Source
+	source := payload.Source
+	if source == "" {
+		source = "External"
 	}
-
-	st := strings.ToLower(payload.Status)
-	isResolved := st == "up" || st == "ok" || st == "resolved"
-	desc := formatGenericInboundIncidentDescription(payload)
-
-	incTitle := fmt.Sprintf("[%s] %s", source, payload.Title)
-	if isResolved {
-		_ = h.resolveMatchingOpenIncidents(c.Request().Context(), uint(teamID), incTitle)
-		return c.String(http.StatusOK, "ok")
+	status := ""
+	switch strings.ToLower(payload.Status) {
+	case "up", "ok", "resolved":
+		status = "resolved"
 	}
-
-	inc := entities.Incident{
-		TeamID:      uint(teamID),
-		Title:       incTitle,
-		Description: &desc,
-		Resolved:    false,
+	if err := h.forwardAlert(c.Request().Context(), teamID, alert{
+		Title:         fmt.Sprintf("[%s] %s", source, payload.Title),
+		Summary:       formatGenericInboundIncidentDescription(payload),
+		SourceProduct: "webhook",
+		SourceRef:     sourceRef("inbound", source+"/"+payload.Title),
+		Status:        status,
+	}); err != nil {
+		return err
 	}
-
-	if err := h.IncidentService.Create(c.Request().Context(), &[]entities.Incident{inc}); err != nil {
-		c.Logger().Errorf("failed to create incident for inbound webhook: %v", err)
-		return c.String(http.StatusInternalServerError, "failed to create incident")
-	}
-
 	return c.String(http.StatusOK, "ok")
+}
+
+func firstLabel(labels map[string]string, keys ...string) string {
+	for _, k := range keys {
+		if v := labels[k]; v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func formatPrometheusIncidentDescription(alert PrometheusAlert, payloadStatus string) string {

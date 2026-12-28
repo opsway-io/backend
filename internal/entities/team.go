@@ -80,10 +80,6 @@ type Team struct {
 
 	Users        []User            `gorm:"many2many:team_users;constraint:OnDelete:CASCADE;"`
 	Entitlements []TeamEntitlement `gorm:"foreignKey:TeamID;constraint:OnDelete:CASCADE;" json:"entitlements,omitempty"`
-	Monitors     []Monitor         `gorm:"constraint:OnDelete:CASCADE"`
-	Maintenance  []Maintenance     `gorm:"constraint:OnDelete:CASCADE"`
-	Incidents    []Incident        `gorm:"constraint:OnDelete:CASCADE"`
-	Changelogs   []Changelog       `gorm:"constraint:OnDelete:CASCADE"`
 	Invitations  []TeamInvitation  `gorm:"constraint:OnDelete:CASCADE"`
 
 	CreatedAt time.Time `gorm:"index"`

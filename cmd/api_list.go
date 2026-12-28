@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/labstack/echo/v4"
-	"github.com/opsway-io/backend/internal/mcp"
+	"github.com/opsway-io/backend/internal/products"
 	"github.com/opsway-io/backend/internal/rest/controllers"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -33,34 +33,21 @@ func runGenerate(cmd *cobra.Command, args []string) {
 
 	controllers.Register(
 		e,
-		&logrus.Entry{},
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
+		logrus.NewEntry(logrus.New()),
+		nil, // oauth config
+		nil, // auth config
+		nil, // cookie service
+		nil, // authentication service
+		nil, // user service
+		nil, // team service
+		nil, // billing service
+		nil, // api key service
+		nil, // email sender
+		nil, // postgres
+		nil, // redis
+		products.NewRegistry(nil, ""),
+		false,
 		"",
-		nil,
-		mcp.GatewayConfig{},
 	)
 
 	var routes []Route

@@ -16,8 +16,10 @@ import (
 	"github.com/opsway-io/backend/internal/dataplane"
 	"github.com/opsway-io/backend/internal/entities"
 	"github.com/opsway-io/backend/internal/mcp"
+	"github.com/opsway-io/backend/internal/products"
 	"github.com/opsway-io/backend/internal/rest/controllers/suite"
 	"github.com/opsway-io/backend/internal/rest/handlers"
+	hs "github.com/opsway-io/backend/internal/rest/handlers"
 	"github.com/opsway-io/backend/internal/rest/helpers"
 	mw "github.com/opsway-io/backend/internal/rest/middleware"
 	teamMocks "github.com/opsway-io/backend/internal/team/mocks"
@@ -129,7 +131,7 @@ func TestInternalEndpoints_FailClosedWhenKeyEmpty(t *testing.T) {
 func TestPostMCPGateway_EnforcesAPIKeyMCPScope(t *testing.T) {
 	e := echo.New()
 	logger := logrus.NewEntry(logrus.New())
-	gw := mcp.NewGateway(mcp.GatewayConfig{}, nil, nil, nil, nil, logger)
+	gw := mcp.NewGateway(mcp.GatewayConfig{}, nil, logger)
 
 	apiKeys := &stubAPIKeySvc{
 		keys: map[string]*entities.APIKey{
@@ -163,7 +165,7 @@ func TestPostMCPGateway_EnforcesAPIKeyMCPScope(t *testing.T) {
 func TestGetMCPTools_RequiresAuthAndPreventsCrossTeamEnumeration(t *testing.T) {
 	e := echo.New()
 	logger := logrus.NewEntry(logrus.New())
-	gw := mcp.NewGateway(mcp.GatewayConfig{}, nil, nil, nil, nil, logger)
+	gw := mcp.NewGateway(mcp.GatewayConfig{}, nil, logger)
 	authSvc := &stubAuthSvc{userID: "7"}
 	AuthGuard := mw.AuthGuardFactory(logger, authSvc)
 
@@ -181,7 +183,7 @@ func TestGetMCPTools_RequiresAuthAndPreventsCrossTeamEnumeration(t *testing.T) {
 
 	root := e.Group("/v1")
 	teamGroup := root.Group("/teams/:teamId")
-	suite.Register(root, teamGroup, logger, nil, nil, nil, teamSvc, nil, nil, nil, gw, apiKeys, nil, nil, "internal-secret", "", nil, AuthGuard())
+	suite.Register(root, teamGroup, logger, nil, nil, teamSvc, nil, nil, nil, gw, apiKeys, nil, nil, "internal-secret", nil, nil, AuthGuard())
 
 	// 1. Unauthenticated request must fail with 401
 	rec := httptest.NewRecorder()
@@ -231,7 +233,7 @@ func TestSuiteAdminMutations_EnforceOwnerOrAdminRoleGuard(t *testing.T) {
 
 	root := e.Group("/v1")
 	teamGroup := root.Group("/teams/:teamId", AuthGuard(), TeamGuard())
-	suite.Register(root, teamGroup, logger, nil, nil, nil, teamSvc, nil, nil, nil, nil, nil, nil, nil, "internal-secret", "", nil, AuthGuard(), TeamGuard())
+	suite.Register(root, teamGroup, logger, nil, nil, teamSvc, nil, nil, nil, nil, nil, nil, nil, "internal-secret", nil, nil, AuthGuard(), TeamGuard())
 
 	mutatingAdminRoutes := []struct {
 		method string
@@ -286,9 +288,10 @@ func TestPantomathHandlers_RouteThroughBYOCTunnelWithMintedJWT(t *testing.T) {
 		resp:    &dataplane.ProxiedResponse{Status: http.StatusAccepted, Body: []byte(`{"queued":true}`)},
 	}
 	h := &suite.Handlers{
-		PantomathURL:     saasSrv.URL,
-		InternalAgentKey: "saas-internal-secret-must-not-leak",
-		DataPlaneRouter:  router,
+		Products: products.NewRegistry(map[string]products.Endpoint{
+			"pantomath": {URL: saasSrv.URL, InternalKey: "saas-internal-secret-must-not-leak"},
+		}, ""),
+		DataPlaneRouter: router,
 		BYOCTokenMinter: func(_ context.Context, teamID uint) (string, error) {
 			assert.Equal(t, uint(42), teamID)
 			return "rs256-byoc-pantomath-jwt", nil
@@ -342,4 +345,70 @@ func TestPantomathHandlers_RouteThroughBYOCTunnelWithMintedJWT(t *testing.T) {
 	assert.Equal(t, "/v1/products/payments_core/repos", router.lastPath)
 	assert.Equal(t, "Bearer rs256-byoc-pantomath-jwt", router.lastHeaders.Get("Authorization"))
 	assert.False(t, saasCalled)
+}
+
+func TestInternalQuotaStateRejectsMissingTenant(t *testing.T) {
+	e := echo.New()
+	h := &suite.Handlers{InternalAgentKey: "internal-secret"}
+	for _, q := range []string{"", "?tenant=", "?tenant=team_x", "?tenant=team_0"} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/internal/quota-state"+q, nil)
+		req.Header.Set("Authorization", "Bearer internal-secret")
+		rec := httptest.NewRecorder()
+		err := h.GetInternalQuotaState(e.NewContext(req, rec))
+		he, ok := err.(*echo.HTTPError)
+		if !ok || he.Code != http.StatusBadRequest {
+			t.Fatalf("query %q: expected 400, got %v", q, err)
+		}
+	}
+}
+
+func TestInternalAuthAcceptsAnyProductKey(t *testing.T) {
+	e := echo.New()
+	h := &suite.Handlers{
+		InternalAgentKey: "legacy-shared",
+		Products: products.NewRegistry(map[string]products.Endpoint{
+			"traces": {URL: "http://traces", InternalKey: "traces-own-key"},
+		}, ""),
+	}
+	for key, want := range map[string]int{"traces-own-key": http.StatusBadRequest, "legacy-shared": http.StatusBadRequest, "wrong": http.StatusUnauthorized} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/internal/quota-state", nil)
+		req.Header.Set("Authorization", "Bearer "+key)
+		err := h.GetInternalQuotaState(e.NewContext(req, httptest.NewRecorder()))
+		he, ok := err.(*echo.HTTPError)
+		if !ok || he.Code != want {
+			t.Fatalf("key %q: expected %d, got %v", key, want, err)
+		}
+	}
+}
+
+func TestAgentRoutesForwardToAgentsProduct(t *testing.T) {
+	var gotPath, gotAuth, gotTenant, gotUser, gotQuery string
+	agents := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotAuth, gotTenant, gotUser, gotQuery = r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("X-Opsway-Tenant-ID"), r.Header.Get("X-Opsway-User-Id"), r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"forwarded":true}`))
+	}))
+	defer agents.Close()
+
+	h := &suite.Handlers{Products: products.NewRegistry(map[string]products.Endpoint{
+		"managed_agent": {URL: agents.URL, InternalKey: "agents-key"},
+	}, "")}
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/v1/teams/9/investigations?limit=5", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+	c.SetParamNames("teamId")
+	c.SetParamValues("9")
+
+	if err := h.ForwardTeamToAgents(hs.AuthenticatedContext{Context: c, UserID: 3}); err != nil {
+		t.Fatal(err)
+	}
+	assert.Equal(t, http.StatusAccepted, rec.Code)
+	assert.JSONEq(t, `{"forwarded":true}`, rec.Body.String())
+	assert.Equal(t, "/v1/teams/9/investigations", gotPath)
+	assert.Equal(t, "limit=5", gotQuery)
+	assert.Equal(t, "Bearer agents-key", gotAuth)
+	assert.Equal(t, "team_9", gotTenant)
+	assert.Equal(t, "3", gotUser)
 }

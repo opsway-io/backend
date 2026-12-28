@@ -13,9 +13,10 @@ import (
 	"github.com/opsway-io/backend/internal/billing"
 	"github.com/opsway-io/backend/internal/entities"
 	"github.com/opsway-io/backend/internal/hubcontrol"
-	"github.com/opsway-io/backend/internal/investigation"
 	"github.com/opsway-io/backend/internal/netutil"
 	"github.com/opsway-io/backend/internal/notification/email"
+	"github.com/opsway-io/backend/internal/products"
+	"github.com/opsway-io/backend/pkg/hubsdk"
 	"github.com/redis/go-redis/v9"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
@@ -189,20 +190,21 @@ func (t quotaAlertTemplate) HTML() string      { return t.html }
 // Guard periodically evaluates team usage, updates QuotaNotificationState, and sends
 // deduplicated Email + Team Webhook alerts when thresholds are crossed.
 type Guard struct {
-	db               *gorm.DB
-	rdb              *redis.Client
-	usageSvc         Service
-	billingSvc       billing.Service
-	emailSender      email.Sender
-	lifecyclePub     hubcontrol.LifecyclePublisher
-	appDomain        string
-	httpClient       *http.Client
-	investigationSvc investigation.Service
-	logger           *logrus.Entry
+	db           *gorm.DB
+	rdb          *redis.Client
+	usageSvc     Service
+	billingSvc   billing.Service
+	emailSender  email.Sender
+	lifecyclePub hubcontrol.LifecyclePublisher
+	appDomain    string
+	httpClient   *http.Client
+	products     *products.Registry
+	logger       *logrus.Entry
 }
 
-func (g *Guard) SetInvestigationService(invSvc investigation.Service) {
-	g.investigationSvc = invSvc
+// SetProducts lets the guard raise quota events with the agents product.
+func (g *Guard) SetProducts(registry *products.Registry) {
+	g.products = registry
 }
 
 func (g *Guard) SetRedis(rdb *redis.Client) {
@@ -458,8 +460,7 @@ func (g *Guard) EvaluateTeam(ctx context.Context, teamID uint) ([]ProductEnforce
 
 		if shouldNotify {
 			g.dispatchUnifiedNotification(ctx, &team, t.product, t.quota, nextState, graceEnd, t.topHint)
-			if g.investigationSvc != nil &&
-				t.product != entities.ProductManagedAgent &&
+			if t.product != entities.ProductManagedAgent &&
 				(nextState == entities.QuotaStateWarning || nextState == entities.QuotaStateGrace || nextState == entities.QuotaStateThrottled) {
 				targetSvc := "suite-wide"
 				if strings.HasPrefix(t.topHint, "Top service: ") {
@@ -468,9 +469,9 @@ func (g *Guard) EvaluateTeam(ctx context.Context, teamID uint) ([]ProductEnforce
 						targetSvc = strings.TrimSpace(rest[:idx])
 					}
 				}
-				_, _ = g.investigationSvc.TriggerFromEvent(ctx, investigation.AgentEventRequest{
+				g.emitAgentEvent(ctx, hubsdk.AgentEventPayload{
 					TeamID:        teamID,
-					Product:       entities.ProductPlatform,
+					Product:       string(entities.ProductPlatform),
 					TriggerType:   "platform.quota_spike",
 					TriggerSource: "QUOTA_GUARD",
 					ServiceName:   targetSvc,
@@ -738,4 +739,35 @@ func (g *Guard) dispatchUnifiedNotification(
 			"billingUrl":  billingURL,
 		})
 	}
+}
+
+// emitAgentEvent hands a platform event to the agents product, which decides
+// from the team's trigger rules whether to investigate.
+func (g *Guard) emitAgentEvent(ctx context.Context, payload hubsdk.AgentEventPayload) {
+	ep, ok := g.products.Endpoint(string(entities.ProductManagedAgent))
+	if !ok {
+		return
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep.URL+"/v1/internal/events", bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+ep.InternalKey)
+	client := g.httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if g.logger != nil {
+			g.logger.WithError(err).Warn("usage-guard: failed to send quota event to agents")
+		}
+		return
+	}
+	resp.Body.Close()
 }

@@ -7,68 +7,52 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
+	"github.com/opsway-io/backend/internal/products"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func TestDiscoverMonitoringResources_RemoteAndFallback(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	if err := db.Exec(`CREATE TABLE monitors (id INTEGER PRIMARY KEY AUTOINCREMENT, team_id INTEGER NOT NULL, name TEXT NOT NULL)`).Error; err != nil {
-		t.Fatalf("create monitors table: %v", err)
-	}
-	if err := db.Exec(`INSERT INTO monitors (team_id, name) VALUES (?, ?)`, 5, "Local Fallback Monitor").Error; err != nil {
-		t.Fatalf("seed local monitor: %v", err)
-	}
-
-	var gotAuth, gotTenant string
+func catalogServer(t *testing.T, wantKey string, body any) *httptest.Server {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/internal/catalog-resources" {
-			http.NotFound(w, r)
+		if r.URL.Path != "/v1/internal/catalog-resources" || r.Header.Get("Authorization") != "Bearer "+wantKey || r.URL.Query().Get("tenant") != "team_5" {
+			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
 		}
-		gotAuth = r.Header.Get("Authorization")
-		gotTenant = r.URL.Query().Get("tenant")
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"product": "monitoring",
-			"teamId":  5,
-			"resources": []map[string]interface{}{
-				{"id": 10, "name": "Checkout API"},
-				{"id": 11, "name": "Auth Health"},
-			},
-		})
+		_ = json.NewEncoder(w).Encode(body)
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	return srv
+}
 
-	svc := NewService(db)
-	svc.SetMonitoringConfig(srv.URL, "mon-key")
+func TestDiscoverAllProductResourcesAcrossShapes(t *testing.T) {
+	mon := catalogServer(t, "mon-key", map[string]any{"resources": []map[string]any{{"id": 11, "name": "Checkout API", "type": "monitor"}}})
+	inc := catalogServer(t, "inc-key", map[string]any{"resources": []map[string]any{{"resourceId": "3", "resourceType": "on_call_schedule", "name": "Primary", "url": "https://incidents.opsway.eu/on-call"}}})
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "boom", 500) }))
+	defer down.Close()
 
-	resources, err := svc.DiscoverMonitoringResources(context.Background(), 5)
-	if err != nil {
-		t.Fatalf("DiscoverMonitoringResources failed: %v", err)
-	}
-	if gotAuth != "Bearer mon-key" || gotTenant != "team_5" {
-		t.Fatalf("unexpected request auth=%q tenant=%q", gotAuth, gotTenant)
-	}
-	if len(resources) != 2 || resources[0].Name != "Checkout API" || resources[0].Product != "monitoring" || resources[0].Type != "monitor" {
-		t.Fatalf("unexpected discovered resources: %+v", resources)
-	}
+	svc := NewService(nil, products.NewRegistry(map[string]products.Endpoint{
+		"monitoring": {URL: mon.URL, InternalKey: "mon-key"},
+		"incidents":  {URL: inc.URL, InternalKey: "inc-key"},
+		"traces":     {URL: down.URL, InternalKey: "x"},
+	}, ""))
 
-	// Verify fallback to local DB when remote monitoring fails
-	failingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "offline", http.StatusBadGateway)
-	}))
-	defer failingSrv.Close()
+	res := svc.DiscoverAllProductResources(context.Background(), 5)
+	require.Len(t, res, 2, "unreachable products are skipped")
+	assert.Equal(t, DiscoveredResource{ID: 11, Name: "Checkout API", Product: "monitoring", Type: "monitor"}, res[0])
+	assert.Equal(t, uint(3), res[1].ID)
+	assert.Equal(t, "incidents", res[1].Product)
+	assert.Equal(t, "on_call_schedule", res[1].Type)
+	assert.Equal(t, "https://incidents.opsway.eu/on-call", res[1].Meta["url"])
 
-	svc.SetMonitoringConfig(failingSrv.URL, "mon-key")
-	fallback, err := svc.DiscoverMonitoringResources(context.Background(), 5)
-	if err != nil {
-		t.Fatalf("fallback discovery failed: %v", err)
-	}
-	if len(fallback) != 1 || fallback[0].Name != "Local Fallback Monitor" {
-		t.Fatalf("expected 1 local fallback monitor, got %+v", fallback)
-	}
+	monOnly, err := svc.DiscoverMonitoringResources(context.Background(), 5)
+	require.NoError(t, err)
+	assert.Len(t, monOnly, 1)
+}
+
+func TestDiscoverMonitoringResourcesWithoutMonitoringDeployed(t *testing.T) {
+	svc := NewService(nil, products.NewRegistry(nil, ""))
+	res, err := svc.DiscoverMonitoringResources(context.Background(), 5)
+	require.NoError(t, err)
+	assert.Empty(t, res)
 }

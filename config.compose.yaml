@@ -81,7 +81,7 @@ forecaster:
   anomaly_cooldown_seconds: 900
 
 monitoring:
-  url: ""
+  url: "http://monitoring:8080"
   internal_key: ""
 
 log_search:

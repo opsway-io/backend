@@ -3,9 +3,7 @@ package suite
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,7 +15,6 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/entities"
-	"github.com/opsway-io/backend/internal/investigation"
 	"github.com/opsway-io/backend/internal/mcp"
 	hs "github.com/opsway-io/backend/internal/rest/handlers"
 	"github.com/opsway-io/backend/internal/rest/helpers"
@@ -98,14 +95,17 @@ func (h *Handlers) PostMCPGateway(c echo.Context) error {
 		})
 	}
 
-	expectedInternal := strings.TrimSpace(h.InternalAgentKey)
-	if expectedInternal != "" && subtle.ConstantTimeCompare([]byte(rawKey), []byte(expectedInternal)) == 1 {
-		teamID = 1
-		if tHeader := c.Request().Header.Get("X-Opsway-Team-ID"); tHeader != "" {
-			if parsed, err := strconv.ParseUint(tHeader, 10, 64); err == nil && parsed > 0 {
-				teamID = uint(parsed)
-			}
+	if h.isInternalKey(rawKey) {
+		// Internal callers must name the team; never default to a tenant.
+		parsed, err := strconv.ParseUint(strings.TrimSpace(c.Request().Header.Get("X-Opsway-Team-ID")), 10, 64)
+		if err != nil || parsed == 0 {
+			return c.JSON(http.StatusBadRequest, mcp.JSONRPCResponse{
+				JSONRPC: "2.0",
+				ID:      rpcReq.ID,
+				Error:   &mcp.JSONRPCError{Code: -32602, Message: "X-Opsway-Team-ID header is required for internal calls"},
+			})
 		}
+		teamID = uint(parsed)
 	} else if h.ApiKeyService != nil {
 		apiKey, err := h.ApiKeyService.GetByPlaintext(c.Request().Context(), rawKey)
 		if err != nil || apiKey == nil || apiKey.TeamID == 0 {
@@ -205,19 +205,17 @@ func (h *Handlers) GetMCPToolsWithApiKeyOrSession(sessionHandler echo.HandlerFun
 		authHeader := strings.TrimSpace(c.Request().Header.Get("Authorization"))
 		if strings.HasPrefix(authHeader, "Bearer ") {
 			rawKey := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
-			expectedInternal := strings.TrimSpace(h.InternalAgentKey)
-			if expectedInternal != "" && subtle.ConstantTimeCompare([]byte(rawKey), []byte(expectedInternal)) == 1 {
-				teamID := uint(1)
-				if tHeader := strings.TrimSpace(c.Request().Header.Get("X-Opsway-Team-ID")); tHeader != "" {
-					if parsed, err := strconv.ParseUint(tHeader, 10, 64); err == nil && parsed > 0 {
-						teamID = uint(parsed)
-					}
-				} else if q := strings.TrimSpace(c.QueryParam("teamId")); q != "" {
-					if parsed, err := strconv.ParseUint(q, 10, 64); err == nil && parsed > 0 {
-						teamID = uint(parsed)
-					}
+			if h.isInternalKey(rawKey) {
+				// Internal callers must name the team; never default to a tenant.
+				raw := strings.TrimSpace(c.Request().Header.Get("X-Opsway-Team-ID"))
+				if raw == "" {
+					raw = strings.TrimSpace(c.QueryParam("teamId"))
 				}
-				return h.respondMCPTools(c, teamID)
+				parsed, err := strconv.ParseUint(raw, 10, 64)
+				if err != nil || parsed == 0 {
+					return echo.NewHTTPError(http.StatusBadRequest, "X-Opsway-Team-ID header or teamId query is required for internal calls")
+				}
+				return h.respondMCPTools(c, uint(parsed))
 			}
 			if strings.HasPrefix(rawKey, "opsway_") {
 				if h.ApiKeyService == nil {
@@ -250,11 +248,7 @@ func (h *Handlers) GetEntitlements(c hs.AuthenticatedContext) error {
 		return echo.ErrBadRequest
 	}
 	var entitlements []entities.TeamEntitlement
-	if h.EntitlementService != nil {
-		entitlements, err = h.EntitlementService.GetEntitlements(c.Request().Context(), req.TeamID)
-	} else {
-		entitlements, err = h.InvestigationService.GetEntitlements(c.Request().Context(), req.TeamID)
-	}
+	entitlements, err = h.EntitlementService.GetEntitlements(c.Request().Context(), req.TeamID)
 	if err != nil {
 		c.Log.WithError(err).Error("failed to get team entitlements")
 		return echo.ErrInternalServerError
@@ -284,11 +278,7 @@ func (h *Handlers) PutEntitlement(c hs.AuthenticatedContext) error {
 	// never escalate tier above the team's active Stripe-verified entitlement.
 	currentTier := entities.EntitlementTierFree
 	var existing []entities.TeamEntitlement
-	if h.EntitlementService != nil {
-		existing, err = h.EntitlementService.GetEntitlements(c.Request().Context(), req.TeamID)
-	} else {
-		existing, err = h.InvestigationService.GetEntitlements(c.Request().Context(), req.TeamID)
-	}
+	existing, err = h.EntitlementService.GetEntitlements(c.Request().Context(), req.TeamID)
 	if err == nil {
 		for _, item := range existing {
 			if item.Product == req.Product {
@@ -318,11 +308,7 @@ func (h *Handlers) PutEntitlement(c hs.AuthenticatedContext) error {
 	}
 
 	var ent *entities.TeamEntitlement
-	if h.EntitlementService != nil {
-		ent, err = h.EntitlementService.UpdateEntitlement(c.Request().Context(), req.TeamID, req.Product, currentTier, req.Enabled)
-	} else {
-		ent, err = h.InvestigationService.UpdateEntitlement(c.Request().Context(), req.TeamID, req.Product, currentTier, req.Enabled)
-	}
+	ent, err = h.EntitlementService.UpdateEntitlement(c.Request().Context(), req.TeamID, req.Product, currentTier, req.Enabled)
 	if err != nil {
 		c.Log.WithError(err).Error("failed to update entitlement")
 		return echo.ErrInternalServerError
@@ -339,11 +325,7 @@ func (h *Handlers) GetServiceCatalog(c hs.AuthenticatedContext) error {
 		return echo.ErrBadRequest
 	}
 	var items []entities.ServiceCatalogItem
-	if h.CatalogService != nil {
-		items, err = h.CatalogService.ListServiceCatalog(c.Request().Context(), req.TeamID)
-	} else {
-		items, err = h.InvestigationService.ListServiceCatalog(c.Request().Context(), req.TeamID)
-	}
+	items, err = h.CatalogService.ListServiceCatalog(c.Request().Context(), req.TeamID)
 	if err != nil {
 		c.Log.WithError(err).Error("failed to list service catalog")
 		return echo.ErrInternalServerError
@@ -416,7 +398,7 @@ func (h *Handlers) PostServiceCatalogItem(c hs.AuthenticatedContext) error {
 		PantomathProduct:  req.PantomathProduct,
 		EnvironmentLabels: req.EnvironmentLabels,
 	}
-	created, err := h.InvestigationService.UpsertServiceCatalogItem(c.Request().Context(), item)
+	created, err := h.CatalogService.UpsertServiceCatalogItem(c.Request().Context(), item)
 	if err != nil {
 		c.Log.WithError(err).Error("failed to create service catalog item")
 		return echo.ErrInternalServerError
@@ -441,7 +423,7 @@ func (h *Handlers) PutServiceCatalogItem(c hs.AuthenticatedContext) error {
 		PantomathProduct:  req.PantomathProduct,
 		EnvironmentLabels: req.EnvironmentLabels,
 	}
-	updated, err := h.InvestigationService.UpsertServiceCatalogItem(c.Request().Context(), item)
+	updated, err := h.CatalogService.UpsertServiceCatalogItem(c.Request().Context(), item)
 	if err != nil {
 		c.Log.WithError(err).Error("failed to update service catalog item")
 		return echo.ErrInternalServerError
@@ -459,298 +441,10 @@ func (h *Handlers) DeleteServiceCatalogItem(c hs.AuthenticatedContext) error {
 	if err != nil {
 		return echo.ErrBadRequest
 	}
-	if err := h.InvestigationService.DeleteServiceCatalogItem(c.Request().Context(), req.TeamID, req.ServiceID); err != nil {
+	if err := h.CatalogService.DeleteServiceCatalogItem(c.Request().Context(), req.TeamID, req.ServiceID); err != nil {
 		return echo.ErrInternalServerError
 	}
 	return c.NoContent(http.StatusNoContent)
-}
-
-func maskAgentSecrets(cfg *entities.AgentConfig) *entities.AgentConfig {
-	if cfg == nil {
-		return nil
-	}
-	out := *cfg
-	if out.ByoaWebhookSecret != nil && *out.ByoaWebhookSecret != "" {
-		masked := "********"
-		out.ByoaWebhookSecret = &masked
-	}
-	if out.CustomLLMAPIKey != nil && *out.CustomLLMAPIKey != "" {
-		masked := "********"
-		out.CustomLLMAPIKey = &masked
-	}
-	return &out
-}
-
-func (h *Handlers) GetAgentConfig(c hs.AuthenticatedContext) error {
-	req, err := helpers.Bind[TeamParamRequest](c)
-	if err != nil {
-		return echo.ErrBadRequest
-	}
-	cfg, err := h.InvestigationService.GetAgentConfig(c.Request().Context(), req.TeamID)
-	if err != nil {
-		c.Log.WithError(err).Error("failed to get agent config")
-		return echo.ErrInternalServerError
-	}
-	return c.JSON(http.StatusOK, maskAgentSecrets(cfg))
-}
-
-type PutAgentConfigRequest struct {
-	TeamID                     uint                                 `param:"teamId" validate:"required,numeric,gte=0"`
-	Enabled                    *bool                                `json:"enabled"`
-	ExecutionMode              entities.AgentExecutionMode          `json:"executionMode"`
-	AutoTriggerOnConsensus     bool                                 `json:"autoTriggerOnConsensus"`
-	AutoTriggerOnAnomaly       bool                                 `json:"autoTriggerOnAnomaly"`
-	AutoTriggerOnLogSpike      bool                                 `json:"autoTriggerOnLogSpike"`
-	MinOccurrences             *int                                 `json:"minOccurrences"`
-	CooldownMinutes            *int                                 `json:"cooldownMinutes"`
-	RemediationLevel           entities.RemediationAutonomyLevel    `json:"remediationLevel"`
-	ActionNotificationEnabled  *bool                                `json:"actionNotificationEnabled"`
-	ActionNotificationChannels []string                             `json:"actionNotificationChannels"`
-	ByoaWebhookURL             *string                              `json:"byoaWebhookUrl"`
-	ByoaWebhookSecret          *string                              `json:"byoaWebhookSecret"`
-	CustomLLMProvider          *string                              `json:"customLlmProvider"`
-	CustomLLMBaseURL           *string                              `json:"customLlmBaseUrl"`
-	CustomLLMModel             *string                              `json:"customLlmModel"`
-	CustomLLMAPIKey            *string                              `json:"customLlmApiKey"`
-	ExternalMCPServers         []entities.ExternalMCPServerConfig   `json:"externalMcpServers"`
-	RemediationPlaybooks       []entities.RemediationPlaybookConfig `json:"remediationPlaybooks"`
-}
-
-func resolveAgentOptionalString(incoming *string, existing *string) *string {
-	if incoming == nil {
-		return existing
-	}
-	trimmed := strings.TrimSpace(*incoming)
-	if trimmed == "" {
-		return nil
-	}
-	return &trimmed
-}
-
-func (h *Handlers) PutAgentConfig(c hs.AuthenticatedContext) error {
-	req, err := helpers.Bind[PutAgentConfigRequest](c)
-	if err != nil {
-		return echo.ErrBadRequest
-	}
-	existing, _ := h.InvestigationService.GetAgentConfig(c.Request().Context(), req.TeamID)
-	enabled := true
-	actionNotifEnabled := true
-	minOccurrences := 1
-	cooldownMinutes := 30
-	var existingByoaURL, existingProvider, existingBaseURL, existingModel *string
-	var existingMCP []entities.ExternalMCPServerConfig
-	var existingPlaybooks []entities.RemediationPlaybookConfig
-	if existing != nil {
-		enabled = existing.Enabled
-		actionNotifEnabled = existing.ActionNotificationEnabled
-		if existing.MinOccurrences > 0 {
-			minOccurrences = existing.MinOccurrences
-		}
-		cooldownMinutes = existing.CooldownMinutes
-		existingByoaURL = existing.ByoaWebhookURL
-		existingProvider = existing.CustomLLMProvider
-		existingBaseURL = existing.CustomLLMBaseURL
-		existingModel = existing.CustomLLMModel
-		existingMCP = existing.ExternalMCPServers
-		existingPlaybooks = existing.RemediationPlaybooks
-	}
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	if req.ActionNotificationEnabled != nil {
-		actionNotifEnabled = *req.ActionNotificationEnabled
-	}
-	if req.MinOccurrences != nil && *req.MinOccurrences > 0 {
-		minOccurrences = *req.MinOccurrences
-	}
-	if req.CooldownMinutes != nil && *req.CooldownMinutes >= 0 {
-		cooldownMinutes = *req.CooldownMinutes
-	}
-	externalMCP := req.ExternalMCPServers
-	if externalMCP == nil {
-		externalMCP = existingMCP
-	}
-	playbooks := req.RemediationPlaybooks
-	if playbooks == nil {
-		playbooks = existingPlaybooks
-	}
-	cfg := &entities.AgentConfig{
-		TeamID:                     req.TeamID,
-		Enabled:                    enabled,
-		ExecutionMode:              req.ExecutionMode,
-		AutoTriggerOnConsensus:     req.AutoTriggerOnConsensus,
-		AutoTriggerOnAnomaly:       req.AutoTriggerOnAnomaly,
-		AutoTriggerOnLogSpike:      req.AutoTriggerOnLogSpike,
-		MinOccurrences:             minOccurrences,
-		CooldownMinutes:            cooldownMinutes,
-		RemediationLevel:           req.RemediationLevel,
-		ActionNotificationEnabled:  actionNotifEnabled,
-		ActionNotificationChannels: req.ActionNotificationChannels,
-		ByoaWebhookURL:             resolveAgentOptionalString(req.ByoaWebhookURL, existingByoaURL),
-		ByoaWebhookSecret:          req.ByoaWebhookSecret,
-		CustomLLMProvider:          resolveAgentOptionalString(req.CustomLLMProvider, existingProvider),
-		CustomLLMBaseURL:           resolveAgentOptionalString(req.CustomLLMBaseURL, existingBaseURL),
-		CustomLLMModel:             resolveAgentOptionalString(req.CustomLLMModel, existingModel),
-		CustomLLMAPIKey:            req.CustomLLMAPIKey,
-		ExternalMCPServers:         externalMCP,
-		RemediationPlaybooks:       playbooks,
-	}
-	updated, err := h.InvestigationService.UpdateAgentConfig(c.Request().Context(), req.TeamID, cfg)
-	if err != nil {
-		c.Log.WithError(err).Error("failed to update agent config")
-		return echo.ErrInternalServerError
-	}
-	return c.JSON(http.StatusOK, maskAgentSecrets(updated))
-}
-
-type PostTestAgentNotificationRequest struct {
-	TeamID   uint     `param:"teamId" validate:"required,numeric,gte=0"`
-	Channels []string `json:"channels"`
-}
-
-func (h *Handlers) PostTestAgentNotification(c hs.AuthenticatedContext) error {
-	req, err := helpers.Bind[PostTestAgentNotificationRequest](c)
-	if err != nil {
-		return echo.ErrBadRequest
-	}
-	channels, err := h.InvestigationService.SendTestActionNotification(c.Request().Context(), req.TeamID, req.Channels)
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": err.Error()})
-	}
-	return c.JSON(http.StatusOK, map[string]interface{}{
-		"status":   "queued",
-		"channels": channels,
-	})
-}
-
-func (h *Handlers) GetTeamInvestigations(c hs.AuthenticatedContext) error {
-	req, err := helpers.Bind[TeamParamRequest](c)
-	if err != nil {
-		return echo.ErrBadRequest
-	}
-	list, err := h.InvestigationService.ListInvestigationsByTeam(c.Request().Context(), req.TeamID, 30)
-	if err != nil {
-		c.Log.WithError(err).Error("failed to list investigations")
-		return echo.ErrInternalServerError
-	}
-	return c.JSON(http.StatusOK, map[string]interface{}{
-		"investigations": list,
-	})
-}
-
-type IncidentParamRequest struct {
-	TeamID     uint `param:"teamId" validate:"required,numeric,gte=0"`
-	IncidentID uint `param:"incidentId" validate:"required,numeric,gte=0"`
-}
-
-func (h *Handlers) GetIncidentInvestigations(c hs.AuthenticatedContext) error {
-	req, err := helpers.Bind[IncidentParamRequest](c)
-	if err != nil {
-		return echo.ErrBadRequest
-	}
-	list, err := h.InvestigationService.GetInvestigationsByIncident(c.Request().Context(), req.TeamID, req.IncidentID)
-	if err != nil {
-		c.Log.WithError(err).Error("failed to get incident investigations")
-		return echo.ErrInternalServerError
-	}
-	return c.JSON(http.StatusOK, map[string]interface{}{
-		"investigations": list,
-	})
-}
-
-type PostTriggerInvestigationRequest struct {
-	TeamID        uint    `param:"teamId" validate:"required,numeric,gte=0"`
-	IncidentID    uint    `param:"incidentId" validate:"required,numeric,gte=0"`
-	UserPrompt    *string `json:"userPrompt"`
-	TriggerSource string  `json:"triggerSource"`
-}
-
-func (h *Handlers) PostTriggerInvestigation(c hs.AuthenticatedContext) error {
-	req, err := helpers.Bind[PostTriggerInvestigationRequest](c)
-	if err != nil {
-		return echo.ErrBadRequest
-	}
-	source := req.TriggerSource
-	if source == "" {
-		source = "MANUAL_UI"
-	}
-	inv, err := h.InvestigationService.TriggerInvestigation(c.Request().Context(), investigation.TriggerRequest{
-		TeamID:        req.TeamID,
-		IncidentID:    req.IncidentID,
-		TriggerSource: source,
-		UserPrompt:    req.UserPrompt,
-		Force:         false,
-	})
-	if err != nil {
-		if errors.Is(err, investigation.ErrQuotaExceeded) {
-			return echo.NewHTTPError(http.StatusPaymentRequired, err.Error())
-		}
-		if errors.Is(err, investigation.ErrNotFound) {
-			return echo.ErrNotFound
-		}
-		c.Log.WithError(err).Error("failed to trigger investigation")
-		return echo.ErrInternalServerError
-	}
-	return c.JSON(http.StatusCreated, inv)
-}
-
-type ByoaCallbackRequest struct {
-	TeamID     uint   `param:"teamId" validate:"required,numeric,gte=0"`
-	IncidentID uint   `param:"incidentId" validate:"required,numeric,gte=0"`
-	UUID       string `param:"uuid" validate:"required"`
-}
-
-func (h *Handlers) PostByoaCallback(c echo.Context) error {
-	req, err := helpers.Bind[ByoaCallbackRequest](c)
-	if err != nil {
-		return echo.ErrBadRequest
-	}
-	var payload investigation.ByoaCallbackPayload
-	if err := json.NewDecoder(c.Request().Body).Decode(&payload); err != nil {
-		return echo.ErrBadRequest
-	}
-	inv, err := h.InvestigationService.HandleByoaCallback(c.Request().Context(), req.TeamID, req.IncidentID, req.UUID, payload)
-	if err != nil {
-		return echo.ErrNotFound
-	}
-	return c.JSON(http.StatusOK, inv)
-}
-
-type RemediationActionRequest struct {
-	TeamID          uint `param:"teamId" validate:"required,numeric,gte=0"`
-	InvestigationID uint `param:"investigationId" validate:"required,numeric,gte=0"`
-	ActionID        uint `param:"actionId" validate:"required,numeric,gte=0"`
-}
-
-func (h *Handlers) PostApproveRemediation(c hs.AuthenticatedContext) error {
-	req, err := helpers.Bind[RemediationActionRequest](c)
-	if err != nil {
-		return echo.ErrBadRequest
-	}
-	userID := c.UserID
-	inv, err := h.InvestigationService.ApproveRemediationAction(c.Request().Context(), req.TeamID, req.InvestigationID, req.ActionID, &userID)
-	if err != nil {
-		if errors.Is(err, investigation.ErrNotFound) {
-			return echo.ErrNotFound
-		}
-		return echo.ErrInternalServerError
-	}
-	return c.JSON(http.StatusOK, inv)
-}
-
-func (h *Handlers) PostRejectRemediation(c hs.AuthenticatedContext) error {
-	req, err := helpers.Bind[RemediationActionRequest](c)
-	if err != nil {
-		return echo.ErrBadRequest
-	}
-	inv, err := h.InvestigationService.RejectRemediationAction(c.Request().Context(), req.TeamID, req.InvestigationID, req.ActionID)
-	if err != nil {
-		if errors.Is(err, investigation.ErrNotFound) {
-			return echo.ErrNotFound
-		}
-		return echo.ErrInternalServerError
-	}
-	return c.JSON(http.StatusOK, inv)
 }
 
 func (h *Handlers) GetLogSearchServices(c hs.AuthenticatedContext) error {
@@ -870,14 +564,12 @@ func (h *Handlers) GetInternalQuotaState(c echo.Context) error {
 		product = entities.ProductLogSearch
 	}
 
-	teamID := uint(1)
-	if strings.HasPrefix(tenant, "team_") {
-		if parsed, err := strconv.ParseUint(strings.TrimPrefix(tenant, "team_"), 10, 64); err == nil && parsed > 0 {
-			teamID = uint(parsed)
-		}
-	} else if parsed, err := strconv.ParseUint(tenant, 10, 64); err == nil && parsed > 0 {
-		teamID = uint(parsed)
+	parsedTeam, err := strconv.ParseUint(strings.TrimPrefix(tenant, "team_"), 10, 64)
+	if err != nil || parsedTeam == 0 {
+		// Never fall back to a default tenant: products would enforce another team's plan.
+		return echo.NewHTTPError(http.StatusBadRequest, "tenant must be team_<id>")
 	}
+	teamID := uint(parsedTeam)
 
 	state := entities.QuotaStateNormal
 	var limits map[string]interface{}
@@ -1276,7 +968,7 @@ func (h *Handlers) doPantomathRequest(
 		}
 	}
 
-	pantoURL := strings.TrimRight(h.PantomathURL, "/")
+	pantoURL := h.Products.URL(string(entities.ProductPantomath))
 	if pantoURL == "" {
 		pantoURL = "http://pantomath.pantomath.svc.cluster.local:8000"
 	}
@@ -1291,8 +983,8 @@ func (h *Handlers) doPantomathRequest(
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Opsway-Tenant-ID", tenant)
-	if key := strings.TrimSpace(h.InternalAgentKey); key != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+key)
+	if ep, ok := h.Products.Endpoint(string(entities.ProductPantomath)); ok && ep.InternalKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+ep.InternalKey)
 	}
 
 	client := &http.Client{Timeout: 30 * time.Second}

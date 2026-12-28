@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/opsway-io/backend/internal/entities"
-	"github.com/opsway-io/backend/internal/investigation"
+	"github.com/opsway-io/backend/internal/products"
 	"github.com/opsway-io/backend/pkg/hubsdk"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
@@ -28,14 +28,14 @@ type BillingCycleInfo struct {
 }
 
 type QuotaItem struct {
-	Key        string   `json:"key"`
-	Label      string   `json:"label"`
-	Used       float64  `json:"used"`
-	Limit      float64  `json:"limit"` // -1 means unlimited
-	Unit       string   `json:"unit"`
-	Percent    float64  `json:"percent"` // 0..100+, 0 when unlimited
-	Projected  *float64 `json:"projected,omitempty"`
-	Status     string   `json:"status"` // "ok", "warning", "critical", "unlimited"
+	Key       string   `json:"key"`
+	Label     string   `json:"label"`
+	Used      float64  `json:"used"`
+	Limit     float64  `json:"limit"` // -1 means unlimited
+	Unit      string   `json:"unit"`
+	Percent   float64  `json:"percent"` // 0..100+, 0 when unlimited
+	Projected *float64 `json:"projected,omitempty"`
+	Status    string   `json:"status"` // "ok", "warning", "critical", "unlimited"
 }
 
 type MonitoringUsage struct {
@@ -251,18 +251,18 @@ type TopConsumers struct {
 }
 
 type TeamUsageResponse struct {
-	TeamID       uint                        `json:"teamId"`
-	Plan         string                      `json:"plan"`
-	RangeStart   time.Time                   `json:"rangeStart"`
-	RangeEnd     time.Time                   `json:"rangeEnd"`
-	BillingCycle BillingCycleInfo            `json:"billingCycle"`
-	Overage      OverageSettings             `json:"overage"`
-	Enforcement    []ProductEnforcementSummary    `json:"enforcement"`
-	Products       ProductsUsage                  `json:"products"`
-	Platform       PlatformUsage                  `json:"platform"`
-	Timeseries     []DailyUsagePoint              `json:"timeseries"`
-	TopConsumers   TopConsumers                   `json:"topConsumers"`
-	UpstreamErrors map[entities.ProductSlug]bool  `json:"upstreamErrors,omitempty"`
+	TeamID         uint                          `json:"teamId"`
+	Plan           string                        `json:"plan"`
+	RangeStart     time.Time                     `json:"rangeStart"`
+	RangeEnd       time.Time                     `json:"rangeEnd"`
+	BillingCycle   BillingCycleInfo              `json:"billingCycle"`
+	Overage        OverageSettings               `json:"overage"`
+	Enforcement    []ProductEnforcementSummary   `json:"enforcement"`
+	Products       ProductsUsage                 `json:"products"`
+	Platform       PlatformUsage                 `json:"platform"`
+	Timeseries     []DailyUsagePoint             `json:"timeseries"`
+	TopConsumers   TopConsumers                  `json:"topConsumers"`
+	UpstreamErrors map[entities.ProductSlug]bool `json:"upstreamErrors,omitempty"`
 }
 
 type LogSettings struct {
@@ -311,16 +311,6 @@ type UpdateRetentionSettingsInput struct {
 }
 
 type Service interface {
-	SetMonitoringConfig(monitoringURL, internalKey string)
-	SetAgentsConfig(agentsURL, internalKey string)
-	SetTracesConfig(tracesURL, internalKey string)
-	SetIncidentsConfig(incidentsURL, internalKey string)
-	SetRunbooksConfig(runbooksURL, internalKey string)
-	SetChangesConfig(changesURL, internalKey string)
-	SetClustersConfig(clustersURL, internalKey string)
-	SetLLMConfig(llmURL, internalKey string)
-	SetFinOpsConfig(finopsURL, internalKey string)
-	SetSecurityConfig(securityURL, internalKey string)
 	GetTeamUsage(ctx context.Context, teamID uint, from, to time.Time) (*TeamUsageResponse, error)
 	IncrementCounter(ctx context.Context, teamID uint, product entities.ProductSlug, metricKey string, delta int64) error
 	UpdateOverageSettings(ctx context.Context, teamID uint, allowOverage bool, spendCapCents *int) (*OverageSettings, error)
@@ -331,428 +321,56 @@ type Service interface {
 }
 
 type serviceImpl struct {
-	db                    *gorm.DB
-	ch                    *gorm.DB
-	investigationService  investigation.Service
-	monitoringURL         string
-	monitoringInternalKey string
-	monitoringHTTPClient  *http.Client
-	agentsURL             string
-	agentsInternalKey     string
-	tracesURL             string
-	tracesInternalKey     string
-	incidentsURL          string
-	incidentsInternalKey  string
-	runbooksURL           string
-	runbooksInternalKey   string
-	changesURL            string
-	changesInternalKey    string
-	clustersURL           string
-	clustersInternalKey   string
-	llmURL                string
-	llmInternalKey        string
-	finopsURL             string
-	finopsInternalKey     string
-	securityURL           string
-	securityInternalKey   string
-	logSearchURL          string
-	logSearchAgentKey     string
-	pantomathURL          string
-	httpClient            *http.Client
-	logger                *logrus.Entry
+	db       *gorm.DB
+	products *products.Registry
+	// legacyKey is the shared internal key used for products that have no
+	// key of their own yet.
+	legacyKey  string
+	httpClient *http.Client
+	logger     *logrus.Entry
 }
 
 func NewService(
 	db *gorm.DB,
-	ch *gorm.DB,
-	investigationService investigation.Service,
-	logSearchURL string,
-	logSearchAgentKey string,
-	pantomathURL string,
+	productRegistry *products.Registry,
 	logger *logrus.Entry,
 ) Service {
 	return &serviceImpl{
-		db:                   db,
-		ch:                   ch,
-		investigationService: investigationService,
-		monitoringHTTPClient: &http.Client{Timeout: 3 * time.Second},
-		logSearchURL:         strings.TrimRight(logSearchURL, "/"),
-		logSearchAgentKey:    logSearchAgentKey,
-		pantomathURL:         strings.TrimRight(pantomathURL, "/"),
-		httpClient:           &http.Client{Timeout: 5 * time.Second},
-		logger:               logger,
+		db:         db,
+		products:   productRegistry,
+		httpClient: &http.Client{Timeout: 5 * time.Second},
+		logger:     logger,
 	}
 }
 
-func (s *serviceImpl) SetMonitoringConfig(monitoringURL, internalKey string) {
-	s.monitoringURL = strings.TrimRight(strings.TrimSpace(monitoringURL), "/")
-	s.monitoringInternalKey = strings.TrimSpace(internalKey)
-	if s.monitoringHTTPClient == nil {
-		s.monitoringHTTPClient = &http.Client{Timeout: 3 * time.Second}
-	}
-}
-
-func (s *serviceImpl) SetAgentsConfig(agentsURL, internalKey string) {
-	s.agentsURL = strings.TrimRight(strings.TrimSpace(agentsURL), "/")
-	s.agentsInternalKey = strings.TrimSpace(internalKey)
-}
-
-func (s *serviceImpl) SetTracesConfig(tracesURL, internalKey string) {
-	s.tracesURL = strings.TrimRight(strings.TrimSpace(tracesURL), "/")
-	s.tracesInternalKey = strings.TrimSpace(internalKey)
-}
-
-func (s *serviceImpl) SetIncidentsConfig(incidentsURL, internalKey string) {
-	s.incidentsURL = strings.TrimRight(strings.TrimSpace(incidentsURL), "/")
-	s.incidentsInternalKey = strings.TrimSpace(internalKey)
-}
-
-func (s *serviceImpl) SetRunbooksConfig(runbooksURL, internalKey string) {
-	s.runbooksURL = strings.TrimRight(strings.TrimSpace(runbooksURL), "/")
-	s.runbooksInternalKey = strings.TrimSpace(internalKey)
-}
-
-func (s *serviceImpl) SetChangesConfig(changesURL, internalKey string) {
-	s.changesURL = strings.TrimRight(strings.TrimSpace(changesURL), "/")
-	s.changesInternalKey = strings.TrimSpace(internalKey)
-}
-
-func (s *serviceImpl) SetClustersConfig(clustersURL, internalKey string) {
-	s.clustersURL = strings.TrimRight(strings.TrimSpace(clustersURL), "/")
-	s.clustersInternalKey = strings.TrimSpace(internalKey)
-}
-
-func (s *serviceImpl) SetLLMConfig(llmURL, internalKey string) {
-	s.llmURL = strings.TrimRight(strings.TrimSpace(llmURL), "/")
-	s.llmInternalKey = strings.TrimSpace(internalKey)
-}
-
-func (s *serviceImpl) SetFinOpsConfig(finopsURL, internalKey string) {
-	s.finopsURL = strings.TrimRight(strings.TrimSpace(finopsURL), "/")
-	s.finopsInternalKey = strings.TrimSpace(internalKey)
-}
-
-func (s *serviceImpl) SetSecurityConfig(securityURL, internalKey string) {
-	s.securityURL = strings.TrimRight(strings.TrimSpace(securityURL), "/")
-	s.securityInternalKey = strings.TrimSpace(internalKey)
-}
-
-func (s *serviceImpl) fetchProductUsage(ctx context.Context, productName, baseURL, productKey string, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
-	if baseURL == "" {
+// fetchProductUsage pulls a product's /v1/internal/usage snapshot. It returns
+// (nil, nil) when the product is not deployed.
+func (s *serviceImpl) fetchProductUsage(ctx context.Context, product entities.ProductSlug, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
+	ep, ok := s.products.Endpoint(string(product))
+	if !ok {
 		return nil, nil
-	}
-	client := s.monitoringHTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 3 * time.Second}
 	}
 	q := url.Values{}
 	q.Set("tenant", fmt.Sprintf("team_%d", teamID))
 	q.Set("from", from.UTC().Format(time.RFC3339))
 	q.Set("to", to.UTC().Format(time.RFC3339))
-	endpoint := fmt.Sprintf("%s/v1/internal/usage?%s", baseURL, q.Encode())
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep.URL+"/v1/internal/usage?"+q.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
-	internalKey := productKey
-	if internalKey == "" {
-		internalKey = s.monitoringInternalKey
+	if ep.InternalKey != "" {
+		req.Header.Set("Authorization", "Bearer "+ep.InternalKey)
 	}
-	if internalKey == "" {
-		internalKey = s.logSearchAgentKey
-	}
-	if internalKey != "" {
-		req.Header.Set("Authorization", "Bearer "+internalKey)
-	}
-	resp, err := client.Do(req)
+	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s usage endpoint returned status %d", productName, resp.StatusCode)
+		return nil, fmt.Errorf("%s usage endpoint returned status %d", product, resp.StatusCode)
 	}
 	var snap hubsdk.ProductUsageSnapshot
 	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		return nil, err
-	}
-	return &snap, nil
-}
-
-func (s *serviceImpl) fetchChangesUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
-	if s.changesURL == "" {
-		return nil, nil
-	}
-	client := s.monitoringHTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 3 * time.Second}
-	}
-	q := url.Values{}
-	q.Set("tenant", fmt.Sprintf("team_%d", teamID))
-	q.Set("from", from.UTC().Format(time.RFC3339))
-	q.Set("to", to.UTC().Format(time.RFC3339))
-	endpoint := fmt.Sprintf("%s/v1/internal/usage?%s", s.changesURL, q.Encode())
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	internalKey := s.changesInternalKey
-	if internalKey == "" {
-		internalKey = s.monitoringInternalKey
-	}
-	if internalKey == "" {
-		internalKey = s.logSearchAgentKey
-	}
-	if internalKey != "" {
-		req.Header.Set("Authorization", "Bearer "+internalKey)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("changes usage endpoint returned status %d", resp.StatusCode)
-	}
-	var snap hubsdk.ProductUsageSnapshot
-	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		return nil, err
-	}
-	return &snap, nil
-}
-
-func (s *serviceImpl) fetchRunbooksUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
-	if s.runbooksURL == "" {
-		return nil, nil
-	}
-	client := s.monitoringHTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 3 * time.Second}
-	}
-	q := url.Values{}
-	q.Set("tenant", fmt.Sprintf("team_%d", teamID))
-	q.Set("from", from.UTC().Format(time.RFC3339))
-	q.Set("to", to.UTC().Format(time.RFC3339))
-	endpoint := fmt.Sprintf("%s/v1/internal/usage?%s", s.runbooksURL, q.Encode())
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	internalKey := s.runbooksInternalKey
-	if internalKey == "" {
-		internalKey = s.monitoringInternalKey
-	}
-	if internalKey == "" {
-		internalKey = s.logSearchAgentKey
-	}
-	if internalKey != "" {
-		req.Header.Set("Authorization", "Bearer "+internalKey)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("runbooks usage endpoint returned status %d", resp.StatusCode)
-	}
-	var snap hubsdk.ProductUsageSnapshot
-	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		return nil, err
-	}
-	return &snap, nil
-}
-
-func (s *serviceImpl) fetchIncidentsUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
-	if s.incidentsURL == "" {
-		return nil, nil
-	}
-	client := s.monitoringHTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 3 * time.Second}
-	}
-	q := url.Values{}
-	q.Set("tenant", fmt.Sprintf("team_%d", teamID))
-	q.Set("from", from.UTC().Format(time.RFC3339))
-	q.Set("to", to.UTC().Format(time.RFC3339))
-	endpoint := fmt.Sprintf("%s/v1/internal/usage?%s", s.incidentsURL, q.Encode())
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	internalKey := s.incidentsInternalKey
-	if internalKey == "" {
-		internalKey = s.monitoringInternalKey
-	}
-	if internalKey == "" {
-		internalKey = s.logSearchAgentKey
-	}
-	if internalKey != "" {
-		req.Header.Set("Authorization", "Bearer "+internalKey)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("incidents usage endpoint returned status %d", resp.StatusCode)
-	}
-	var snap hubsdk.ProductUsageSnapshot
-	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		return nil, err
-	}
-	return &snap, nil
-}
-
-func (s *serviceImpl) fetchTracesUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
-	if s.tracesURL == "" {
-		return nil, nil
-	}
-	client := s.monitoringHTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 3 * time.Second}
-	}
-	q := url.Values{}
-	q.Set("tenant", fmt.Sprintf("team_%d", teamID))
-	q.Set("from", from.UTC().Format(time.RFC3339))
-	q.Set("to", to.UTC().Format(time.RFC3339))
-	endpoint := fmt.Sprintf("%s/v1/internal/usage?%s", s.tracesURL, q.Encode())
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	internalKey := s.tracesInternalKey
-	if internalKey == "" {
-		internalKey = s.monitoringInternalKey
-	}
-	if internalKey == "" {
-		internalKey = s.logSearchAgentKey
-	}
-	if internalKey != "" {
-		req.Header.Set("Authorization", "Bearer "+internalKey)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("traces usage endpoint returned status %d", resp.StatusCode)
-	}
-	var snap hubsdk.ProductUsageSnapshot
-	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		return nil, err
-	}
-	return &snap, nil
-}
-
-func (s *serviceImpl) fetchAgentsUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
-	if s.agentsURL == "" {
-		return nil, nil
-	}
-	client := s.monitoringHTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 3 * time.Second}
-	}
-	q := url.Values{}
-	q.Set("tenant", fmt.Sprintf("team_%d", teamID))
-	q.Set("from", from.UTC().Format(time.RFC3339))
-	q.Set("to", to.UTC().Format(time.RFC3339))
-	endpoint := fmt.Sprintf("%s/v1/internal/usage?%s", s.agentsURL, q.Encode())
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	internalKey := s.agentsInternalKey
-	if internalKey == "" {
-		internalKey = s.monitoringInternalKey
-	}
-	if internalKey == "" {
-		internalKey = s.logSearchAgentKey
-	}
-	if internalKey != "" {
-		req.Header.Set("Authorization", "Bearer "+internalKey)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		if s.logger != nil {
-			s.logger.WithError(err).Warn("failed to fetch standalone agents usage, falling back to local/pushed counters")
-		}
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		err = fmt.Errorf("agents /v1/internal/usage returned status %d", resp.StatusCode)
-		if s.logger != nil {
-			s.logger.WithError(err).Warn("standalone agents usage returned non-200")
-		}
-		return nil, err
-	}
-
-	var snap hubsdk.ProductUsageSnapshot
-	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		return nil, err
-	}
-	return &snap, nil
-}
-
-func (s *serviceImpl) fetchMonitoringUsage(ctx context.Context, teamID uint, from, to time.Time) (*hubsdk.ProductUsageSnapshot, error) {
-	if s.monitoringURL == "" {
-		return nil, nil
-	}
-	client := s.monitoringHTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 3 * time.Second}
-	}
-	q := url.Values{}
-	q.Set("tenant", fmt.Sprintf("team_%d", teamID))
-	q.Set("from", from.UTC().Format(time.RFC3339))
-	q.Set("to", to.UTC().Format(time.RFC3339))
-	endpoint := fmt.Sprintf("%s/v1/internal/usage?%s", s.monitoringURL, q.Encode())
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	internalKey := s.monitoringInternalKey
-	if internalKey == "" {
-		internalKey = s.logSearchAgentKey
-	}
-	if internalKey != "" {
-		req.Header.Set("Authorization", "Bearer "+internalKey)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		if s.logger != nil {
-			s.logger.WithError(err).Warn("failed to fetch standalone monitoring usage, falling back to local queries")
-		}
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		err = fmt.Errorf("monitoring /v1/internal/usage returned status %d", resp.StatusCode)
-		if s.logger != nil {
-			s.logger.WithError(err).Warn("standalone monitoring usage returned non-200, falling back to local queries")
-		}
-		return nil, err
-	}
-
-	var snap hubsdk.ProductUsageSnapshot
-	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		if s.logger != nil {
-			s.logger.WithError(err).Warn("failed to decode standalone monitoring usage, falling back to local queries")
-		}
 		return nil, err
 	}
 	return &snap, nil
@@ -834,10 +452,10 @@ type pantomathUsageAPIResp struct {
 }
 
 func (s *serviceImpl) fetchPantomathUsageForTenant(ctx context.Context, tenant string) (*pantomathUsageAPIResp, error) {
-	if s.pantomathURL == "" {
+	if s.products.URL(string(entities.ProductPantomath)) == "" {
 		return nil, nil
 	}
-	u := fmt.Sprintf("%s/v1/usage", s.pantomathURL)
+	u := fmt.Sprintf("%s/v1/usage", s.products.URL(string(entities.ProductPantomath)))
 	if tenant != "" {
 		u = fmt.Sprintf("%s?tenant=%s", u, tenant)
 	}
@@ -845,7 +463,7 @@ func (s *serviceImpl) fetchPantomathUsageForTenant(ctx context.Context, tenant s
 	if err != nil {
 		return nil, err
 	}
-	if apiKey := strings.TrimSpace(s.logSearchAgentKey); apiKey != "" {
+	if apiKey := strings.TrimSpace(s.productKey(string(entities.ProductPantomath))); apiKey != "" {
 		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	}
 	if tenant != "" {
@@ -867,7 +485,7 @@ func (s *serviceImpl) fetchPantomathUsageForTenant(ctx context.Context, tenant s
 }
 
 func (s *serviceImpl) fetchPantomathUsage(ctx context.Context, teamID uint) *pantomathUsageAPIResp {
-	if s.pantomathURL == "" {
+	if s.products.URL(string(entities.ProductPantomath)) == "" {
 		return nil
 	}
 	teamTenant := fmt.Sprintf("team_%d", teamID)
@@ -905,15 +523,15 @@ func (s *serviceImpl) fetchLogSearchUsageForTenant(
 	tenantHeader string,
 	from, to time.Time,
 ) (*logSearchUsageAPIResp, error) {
-	if s.logSearchURL == "" {
+	if s.products.URL(string(entities.ProductLogSearch)) == "" {
 		return nil, nil
 	}
-	u := fmt.Sprintf("%s/v1/usage?start_ts=%d&end_ts=%d", s.logSearchURL, from.UnixMilli(), to.UnixMilli())
+	u := fmt.Sprintf("%s/v1/usage?start_ts=%d&end_ts=%d", s.products.URL(string(entities.ProductLogSearch)), from.UnixMilli(), to.UnixMilli())
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
-	apiKey := strings.TrimSpace(s.logSearchAgentKey)
+	apiKey := strings.TrimSpace(s.productKey(string(entities.ProductLogSearch)))
 	if apiKey == "" {
 		return nil, fmt.Errorf("log-search agent API key is not configured")
 	}
@@ -937,7 +555,7 @@ func (s *serviceImpl) fetchLogSearchUsageForTenant(
 }
 
 func (s *serviceImpl) fetchLogSearchUsage(ctx context.Context, teamID uint, from, to time.Time) *logSearchUsageAPIResp {
-	if s.logSearchURL == "" {
+	if s.products.URL(string(entities.ProductLogSearch)) == "" {
 		return nil
 	}
 	teamTenant := fmt.Sprintf("team_%d", teamID)
@@ -1117,11 +735,10 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	}
 
 	entMap := make(map[entities.ProductSlug]entities.TeamEntitlement)
-	if s.investigationService != nil {
-		if ents, err := s.investigationService.GetEntitlements(ctx, teamID); err == nil {
-			for _, e := range ents {
-				entMap[e.Product] = e
-			}
+	var ents []entities.TeamEntitlement
+	if err := s.db.WithContext(ctx).Where("team_id = ?", teamID).Find(&ents).Error; err == nil {
+		for _, e := range ents {
+			entMap[e.Product] = e
 		}
 	}
 
@@ -1161,7 +778,8 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 
 	upstreamErrors := make(map[entities.ProductSlug]bool)
 
-	monSnap, monErr := s.fetchMonitoringUsage(ctx, teamID, from, to)
+	var reportsGenerated int64
+	monSnap, monErr := s.fetchProductUsage(ctx, entities.ProductMonitoring, teamID, from, to)
 	if monErr != nil {
 		upstreamErrors[entities.ProductMonitoring] = true
 	}
@@ -1191,35 +809,19 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 		if v, ok := monSnap.Stats["statusPageSubscribers"]; ok {
 			statusPageSubscribers = v
 		}
-	} else {
-		s.db.WithContext(ctx).Model(&entities.Monitor{}).Where("team_id = ?", teamID).Count(&monitorCount)
-		s.db.WithContext(ctx).Model(&entities.StatusPage{}).Where("team_id = ?", teamID).Count(&statusPageCount)
-		s.db.WithContext(ctx).Model(&entities.EscalationPolicy{}).Where("team_id = ?", teamID).Count(&escalationPolicyCount)
-		s.db.WithContext(ctx).Model(&entities.Heartbeat{}).Where("team_id = ?", teamID).Count(&heartbeatCount)
-		s.db.WithContext(ctx).Model(&entities.Incident{}).
-			Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
-			Count(&incidentsOpened)
-		s.db.WithContext(ctx).Table("notification_jobs").
-			Joins("JOIN incidents ON incidents.id = notification_jobs.incident_id").
-			Where("incidents.team_id = ? AND notification_jobs.created_at >= ? AND notification_jobs.created_at <= ?", teamID, from, to).
-			Count(&notificationsSent)
-		s.db.WithContext(ctx).Table("status_page_subscribers").
-			Joins("JOIN status_pages ON status_pages.id = status_page_subscribers.status_page_id").
-			Where("status_pages.team_id = ?", teamID).
-			Count(&statusPageSubscribers)
+		if v, ok := monSnap.Stats["reportsGenerated"]; ok {
+			reportsGenerated = v
+		}
 	}
 
 	// 3. Platform & Governance counts (Postgres)
-	var activeMembers, pendingInvitations, serviceCatalogCount, activeAPIKeys, reportsGenerated int64
+	var activeMembers, pendingInvitations, serviceCatalogCount, activeAPIKeys int64
 	s.db.WithContext(ctx).Model(&entities.TeamUser{}).Where("team_id = ?", teamID).Count(&activeMembers)
 	s.db.WithContext(ctx).Model(&entities.TeamInvitation{}).Where("team_id = ?", teamID).Count(&pendingInvitations)
 	s.db.WithContext(ctx).Model(&entities.ServiceCatalogItem{}).Where("team_id = ?", teamID).Count(&serviceCatalogCount)
 	s.db.WithContext(ctx).Model(&entities.APIKey{}).Where("team_id = ?", teamID).Count(&activeAPIKeys)
-	s.db.WithContext(ctx).Model(&entities.Report{}).
-		Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
-		Count(&reportsGenerated)
 
-	// 4. Autonomous Agents & Investigations counts (pull standalone agents when configured, fallback to local + pushed counters)
+	// 4. Autonomous Agents counts (pulled from the agents product, falling back to pushed counters)
 	var managedRuns, byoaRuns, activeTriggerRules, logTriggerRules int64
 	var logTriggeredInv, pantoTriggeredInv int64
 	var remediationsSuggested, remediationsExecuted int64
@@ -1230,7 +832,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	}
 	var agg invAgg
 
-	agentsSnap, agentsErr := s.fetchAgentsUsage(ctx, teamID, from, to)
+	agentsSnap, agentsErr := s.fetchProductUsage(ctx, entities.ProductManagedAgent, teamID, from, to)
 	if agentsErr != nil {
 		upstreamErrors[entities.ProductManagedAgent] = true
 	}
@@ -1269,43 +871,6 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 			pantoTriggeredInv = v
 		}
 	} else {
-		s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
-			Where("team_id = ? AND execution_mode = ? AND created_at >= ? AND created_at <= ?",
-				teamID, entities.AgentModeManaged, from, to).
-			Count(&managedRuns)
-		s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
-			Where("team_id = ? AND execution_mode != ? AND created_at >= ? AND created_at <= ?",
-				teamID, entities.AgentModeManaged, from, to).
-			Count(&byoaRuns)
-		s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
-			Where("team_id = ? AND source_product = ? AND created_at >= ? AND created_at <= ?",
-				teamID, "log_search", from, to).
-			Count(&logTriggeredInv)
-		s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
-			Where("team_id = ? AND source_product = ? AND created_at >= ? AND created_at <= ?",
-				teamID, "pantomath", from, to).
-			Count(&pantoTriggeredInv)
-
-		s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
-			Select("COALESCE(SUM(tokens_used), 0) AS total_tokens, COALESCE(AVG(duration_ms), 0) AS avg_duration").
-			Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
-			Scan(&agg)
-
-		s.db.WithContext(ctx).Model(&entities.RemediationAction{}).
-			Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
-			Count(&remediationsSuggested)
-		s.db.WithContext(ctx).Model(&entities.RemediationAction{}).
-			Where("team_id = ? AND status IN ? AND created_at >= ? AND created_at <= ?",
-				teamID, []string{"EXECUTED", "VERIFIED"}, from, to).
-			Count(&remediationsExecuted)
-
-		s.db.WithContext(ctx).Model(&entities.AgentTriggerRule{}).
-			Where("team_id = ? AND enabled = ?", teamID, true).
-			Count(&activeTriggerRules)
-		s.db.WithContext(ctx).Model(&entities.AgentTriggerRule{}).
-			Where("team_id = ? AND product = ?", teamID, "log_search").
-			Count(&logTriggerRules)
-
 		// Fold pushed usage_daily_counters (from POST /v1/internal/usage/ingest) when standalone pull was unavailable.
 		fromD := from.UTC().Format("2006-01-02")
 		toD := to.UTC().Format("2006-01-02")
@@ -1364,7 +929,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	// 7. Build zero-filled daily timeseries
 	dates, byDate := buildDateSeries(from, to)
 
-	// 7a. Probe counts & top monitors (remote Monitoring service or ClickHouse fallback)
+	// 7a. Probe counts & top monitors (from the Monitoring product)
 	topMonitors := make([]TopMonitorConsumer, 0)
 	if useRemoteMonitoring {
 		var seriesProbes int64
@@ -1386,88 +951,15 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 			totalProbes = seriesProbes
 		}
 		topMonitors = parseTopMonitorConsumers(monSnap.TopConsumers, totalProbes)
-	} else if s.ch != nil {
-		type chDailyRow struct {
-			Day   time.Time `gorm:"column:day"`
-			Count int64     `gorm:"column:cnt"`
-		}
-		var chDaily []chDailyRow
-		if err := s.ch.WithContext(ctx).Table("checks").
-			Select("toStartOfDay(created_at) AS day, count() AS cnt").
-			Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
-			Group("day").
-			Order("day ASC").
-			Scan(&chDaily).Error; err != nil {
-			s.logger.WithError(err).Warn("failed to query ClickHouse daily probe counts")
-		} else {
-			for _, r := range chDaily {
-				dayKey := r.Day.UTC().Format("2006-01-02")
-				totalProbes += r.Count
-				if pt, ok := byDate[dayKey]; ok {
-					pt.Probes = r.Count
-				}
-			}
-		}
-
-		type chMonitorRow struct {
-			MonitorID uint64 `gorm:"column:monitor_id"`
-			Count     int64  `gorm:"column:cnt"`
-		}
-		var chMonitors []chMonitorRow
-		if err := s.ch.WithContext(ctx).Table("checks").
-			Select("monitor_id, count() AS cnt").
-			Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
-			Group("monitor_id").
-			Order("cnt DESC").
-			Limit(10).
-			Scan(&chMonitors).Error; err != nil {
-			s.logger.WithError(err).Warn("failed to query ClickHouse top monitors")
-		} else if len(chMonitors) > 0 {
-			monitorIDs := make([]uint64, 0, len(chMonitors))
-			for _, m := range chMonitors {
-				monitorIDs = append(monitorIDs, m.MonitorID)
-			}
-			var monitors []entities.Monitor
-			s.db.WithContext(ctx).Select("id, name").Where("team_id = ? AND id IN ?", teamID, monitorIDs).Find(&monitors)
-			nameByID := make(map[uint64]string, len(monitors))
-			for _, m := range monitors {
-				nameByID[uint64(m.ID)] = m.Name
-			}
-			for _, m := range chMonitors {
-				name := nameByID[m.MonitorID]
-				if name == "" {
-					name = "Deleted Monitor"
-				}
-				var share float64
-				if totalProbes > 0 {
-					share = math.Round((float64(m.Count)/float64(totalProbes))*1000) / 10
-				}
-				topMonitors = append(topMonitors, TopMonitorConsumer{
-					MonitorID: m.MonitorID,
-					Name:      name,
-					Probes:    m.Count,
-					SharePct:  share,
-				})
-			}
-		}
 	}
 
-	// 7b. Postgres daily investigations & tokens
-	type pgInvDayRow struct {
-		Day    string `gorm:"column:day"`
-		Runs   int64  `gorm:"column:runs"`
-		Tokens int64  `gorm:"column:tokens"`
-	}
-	var invDays []pgInvDayRow
-	s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
-		Select("TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*) AS runs, COALESCE(SUM(tokens_used), 0) AS tokens").
-		Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
-		Group("day").
-		Scan(&invDays)
-	for _, r := range invDays {
-		if pt, ok := byDate[r.Day]; ok {
-			pt.AgentRuns = r.Runs
-			pt.AgentTokens = r.Tokens
+	// 7b. Daily investigations & tokens (from the agents product)
+	if agentsSnap != nil && agentsErr == nil {
+		for _, d := range agentsSnap.DailySeries {
+			if pt, ok := byDate[d.Date]; ok {
+				pt.AgentRuns = d.Metrics["investigations"]
+				pt.AgentTokens = d.Metrics["tokens"]
+			}
 		}
 	}
 
@@ -1485,38 +977,6 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	for _, r := range mcpDays {
 		if pt, ok := byDate[r.Date]; ok {
 			pt.MCPCalls = r.Count
-		}
-	}
-
-	// 7d. Postgres daily incidents & notifications (skipped when standalone Monitoring provided usage)
-	if !useRemoteMonitoring {
-		type pgCountDayRow struct {
-			Day   string `gorm:"column:day"`
-			Count int64  `gorm:"column:cnt"`
-		}
-		var incDays []pgCountDayRow
-		s.db.WithContext(ctx).Model(&entities.Incident{}).
-			Select("TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*) AS cnt").
-			Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
-			Group("day").
-			Scan(&incDays)
-		for _, r := range incDays {
-			if pt, ok := byDate[r.Day]; ok {
-				pt.Incidents = r.Count
-			}
-		}
-
-		var notifDays []pgCountDayRow
-		s.db.WithContext(ctx).Table("notification_jobs").
-			Select("TO_CHAR(notification_jobs.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*) AS cnt").
-			Joins("JOIN incidents ON incidents.id = notification_jobs.incident_id").
-			Where("incidents.team_id = ? AND notification_jobs.created_at >= ? AND notification_jobs.created_at <= ?", teamID, from, to).
-			Group("day").
-			Scan(&notifDays)
-		for _, r := range notifDays {
-			if pt, ok := byDate[r.Day]; ok {
-				pt.Notifications = r.Count
-			}
 		}
 	}
 
@@ -1544,7 +1004,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 				pt.LogEvents = d.Events
 			}
 		}
-	} else if s.logSearchURL != "" {
+	} else if s.products.URL(string(entities.ProductLogSearch)) != "" {
 		upstreamErrors[entities.ProductLogSearch] = true
 	}
 
@@ -1569,7 +1029,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 				Status:       "active",
 			})
 		}
-	} else if s.pantomathURL != "" {
+	} else if s.products.URL(string(entities.ProductPantomath)) != "" {
 		upstreamErrors[entities.ProductPantomath] = true
 	}
 	if len(discoveredPantoNames) > 0 {
@@ -1589,30 +1049,8 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	}
 
 	// 8. Top agent triggers & services
-	type triggerRow struct {
-		TriggerSource string  `gorm:"column:trigger_source"`
-		Runs          int64   `gorm:"column:runs"`
-		Tokens        int64   `gorm:"column:tokens"`
-		AvgDuration   float64 `gorm:"column:avg_dur"`
-	}
-	var triggerRows []triggerRow
-	s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
-		Select("trigger_source, COUNT(*) AS runs, COALESCE(SUM(tokens_used), 0) AS tokens, COALESCE(AVG(duration_ms), 0) AS avg_dur").
-		Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
-		Group("trigger_source").
-		Order("runs DESC").
-		Limit(10).
-		Scan(&triggerRows)
-
-	topTriggers := make([]TopTriggerConsumer, 0, len(triggerRows))
-	for _, tr := range triggerRows {
-		topTriggers = append(topTriggers, TopTriggerConsumer{
-			TriggerSource: tr.TriggerSource,
-			Runs:          tr.Runs,
-			TokensUsed:    tr.Tokens,
-			AvgDurationMs: int64(math.Round(tr.AvgDuration)),
-		})
-	}
+	// The agents product does not report a per-trigger breakdown yet.
+	topTriggers := make([]TopTriggerConsumer, 0)
 
 	type serviceRow struct {
 		ServiceName string `gorm:"column:service_name"`
@@ -1620,14 +1058,16 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 		Tokens      int64  `gorm:"column:tokens"`
 	}
 	var serviceRows []serviceRow
-	s.db.WithContext(ctx).Model(&entities.IncidentInvestigation{}).
-		Select("COALESCE(NULLIF(service_name, ''), 'Unassigned') AS service_name, COUNT(*) AS runs, COALESCE(SUM(tokens_used), 0) AS tokens").
-		Where("team_id = ? AND created_at >= ? AND created_at <= ?", teamID, from, to).
-		Group("service_name").
-		Order("tokens DESC, runs DESC").
-		Limit(10).
-		Scan(&serviceRows)
-
+	if agentsSnap != nil && agentsErr == nil {
+		for _, c := range agentsSnap.TopConsumers {
+			name, _ := c["name"].(string)
+			serviceRows = append(serviceRows, serviceRow{
+				ServiceName: name,
+				Runs:        int64(mapNumericFloat(c, "runs")),
+				Tokens:      int64(mapNumericFloat(c, "tokens")),
+			})
+		}
+	}
 	topServices := make([]TopServiceConsumer, 0, len(serviceRows))
 	for _, sr := range serviceRows {
 		topServices = append(topServices, TopServiceConsumer{
@@ -1692,7 +1132,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 
 	tracesEnt := getEnt(entities.ProductTraces)
 	var tracesSpans, tracesCount, tracesErrors, tracesServices int64
-	tracesSnap, tracesErr := s.fetchTracesUsage(ctx, teamID, from, to)
+	tracesSnap, tracesErr := s.fetchProductUsage(ctx, entities.ProductTraces, teamID, from, to)
 	if tracesErr != nil {
 		upstreamErrors[entities.ProductTraces] = true
 	}
@@ -1710,7 +1150,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 
 	incEnt := getEnt(entities.ProductIncidents)
 	var incTotal, incOpen, incSchedules, incPolicies, incPostmortems int64
-	incSnap, incErr := s.fetchIncidentsUsage(ctx, teamID, from, to)
+	incSnap, incErr := s.fetchProductUsage(ctx, entities.ProductIncidents, teamID, from, to)
 	if incErr != nil {
 		upstreamErrors[entities.ProductIncidents] = true
 	}
@@ -1729,7 +1169,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 
 	rbEnt := getEnt(entities.ProductRunbooks)
 	var rbTotal, rbExecs, rbPending, rbSucceeded int64
-	rbSnap, rbErr := s.fetchRunbooksUsage(ctx, teamID, from, to)
+	rbSnap, rbErr := s.fetchProductUsage(ctx, entities.ProductRunbooks, teamID, from, to)
 	if rbErr != nil {
 		upstreamErrors[entities.ProductRunbooks] = true
 	}
@@ -1747,7 +1187,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 
 	chEnt := getEnt(entities.ProductChanges)
 	var chTotal, chProd, chHighRisk, chRollbacks int64
-	chSnap, chErr := s.fetchChangesUsage(ctx, teamID, from, to)
+	chSnap, chErr := s.fetchProductUsage(ctx, entities.ProductChanges, teamID, from, to)
 	if chErr != nil {
 		upstreamErrors[entities.ProductChanges] = true
 	}
@@ -1765,7 +1205,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 
 	clEnt := getEnt(entities.ProductClusters)
 	var clClusters, clNodes, clPods, clOpenIssues int64
-	if clSnap, clErr := s.fetchProductUsage(ctx, "clusters", s.clustersURL, s.clustersInternalKey, teamID, from, to); clErr != nil {
+	if clSnap, clErr := s.fetchProductUsage(ctx, entities.ProductClusters, teamID, from, to); clErr != nil {
 		upstreamErrors[entities.ProductClusters] = true
 	} else if clSnap != nil {
 		clClusters = clSnap.Stats["clusters"]
@@ -1781,7 +1221,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 
 	llmEnt := getEnt(entities.ProductLLM)
 	var llmReqs, llmTokens, llmPolicies int64
-	if llmSnap, llmErr := s.fetchProductUsage(ctx, "llm", s.llmURL, s.llmInternalKey, teamID, from, to); llmErr != nil {
+	if llmSnap, llmErr := s.fetchProductUsage(ctx, entities.ProductLLM, teamID, from, to); llmErr != nil {
 		upstreamErrors[entities.ProductLLM] = true
 	} else if llmSnap != nil {
 		llmReqs = llmSnap.Stats["requests"]
@@ -1796,7 +1236,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 
 	finEnt := getEnt(entities.ProductFinOps)
 	var finServices, finAnomalies int64
-	if finSnap, finErr := s.fetchProductUsage(ctx, "finops", s.finopsURL, s.finopsInternalKey, teamID, from, to); finErr != nil {
+	if finSnap, finErr := s.fetchProductUsage(ctx, entities.ProductFinOps, teamID, from, to); finErr != nil {
 		upstreamErrors[entities.ProductFinOps] = true
 	} else if finSnap != nil {
 		finServices = finSnap.Stats["trackedServices"]
@@ -1810,7 +1250,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 
 	secEnt := getEnt(entities.ProductSecurity)
 	var secFindings, secOpen, secCritReachable int64
-	if secSnap, secErr := s.fetchProductUsage(ctx, "security", s.securityURL, s.securityInternalKey, teamID, from, to); secErr != nil {
+	if secSnap, secErr := s.fetchProductUsage(ctx, entities.ProductSecurity, teamID, from, to); secErr != nil {
 		upstreamErrors[entities.ProductSecurity] = true
 	} else if secSnap != nil {
 		secFindings = secSnap.Stats["findings"]
@@ -2365,4 +1805,10 @@ func (s *serviceImpl) UpdateRetentionSettings(ctx context.Context, teamID uint, 
 	}
 
 	return buildRetentionSettingsResponse(&team, monTier, logTier, agentTier), nil
+}
+
+// productKey is the internal key Hub presents to a product.
+func (s *serviceImpl) productKey(slug string) string {
+	ep, _ := s.products.Endpoint(slug)
+	return ep.InternalKey
 }

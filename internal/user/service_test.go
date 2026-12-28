@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/opsway-io/backend/internal/entities"
-	eventMocks "github.com/opsway-io/backend/internal/event/mocks"
 	emailMocks "github.com/opsway-io/backend/internal/notification/email/mocks"
 	storageMocks "github.com/opsway-io/backend/internal/storage/mocks"
 	"github.com/opsway-io/backend/internal/user"
@@ -22,9 +21,8 @@ func TestService_Create(t *testing.T) {
 		cache := new(userMocks.Cache)
 		storage := new(storageMocks.Service)
 		emailSender := new(emailMocks.Sender)
-		eventService := new(eventMocks.Service)
 
-		svc := user.NewService(repo, cache, storage, emailSender, eventService, user.Config{})
+		svc := user.NewService(repo, cache, storage, emailSender, user.Config{})
 
 		u := &entities.User{
 			Name:  "Test User",
@@ -33,14 +31,12 @@ func TestService_Create(t *testing.T) {
 
 		repo.On("Create", ctx, u).Return(nil)
 		emailSender.On("Send", ctx, u.Name, u.Email, mock.AnythingOfType("*templates.NewUserWelcomeTemplate")).Return(nil)
-		eventService.On("Publish", mock.Anything).Return(nil)
 
 		err := svc.Create(ctx, u)
 
 		assert.NoError(t, err)
 		repo.AssertExpectations(t)
 		emailSender.AssertExpectations(t)
-		eventService.AssertExpectations(t)
 	})
 }
 
@@ -51,7 +47,7 @@ func TestService_GetUserByID(t *testing.T) {
 		repo := new(userMocks.Repository)
 		cache := new(userMocks.Cache)
 
-		svc := user.NewService(repo, cache, nil, nil, nil, user.Config{})
+		svc := user.NewService(repo, cache, nil, nil, user.Config{})
 
 		u := &entities.User{
 			ID:    1,
@@ -79,7 +75,7 @@ func TestService_Update(t *testing.T) {
 		repo := new(userMocks.Repository)
 		cache := new(userMocks.Cache)
 
-		svc := user.NewService(repo, cache, nil, nil, nil, user.Config{})
+		svc := user.NewService(repo, cache, nil, nil, user.Config{})
 
 		u := &entities.User{
 			ID:    1,
