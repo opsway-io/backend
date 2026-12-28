@@ -22,9 +22,18 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.sum
 
+      # The runner image has no C compiler, so Go silently builds with
+      # CGO_ENABLED=0; the sqlite test DBs and -race both need cgo.
+      - name: Install C compiler
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc
+
       - name: Test
+        env:
+          CGO_ENABLED: "1"
         run: go test -v ./...
 
       - name: Test hubsdk module
         working-directory: pkg/hubsdk
+        env:
+          CGO_ENABLED: "1"
         run: go test -race ./...
