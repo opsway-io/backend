@@ -1,13 +1,18 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"sort"
 	"strings"
 
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/products"
 	"github.com/opsway-io/backend/internal/rest/controllers"
+	"github.com/opsway-io/backend/pkg/hubsdk"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 )
@@ -20,6 +25,7 @@ var generateCmd = &cobra.Command{
 
 //nolint:gochecknoinits
 func init() {
+	generateCmd.Flags().String("openapi", "", "write the route-level OpenAPI document to this file instead of listing routes")
 	rootCmd.AddCommand(generateCmd)
 }
 
@@ -28,7 +34,9 @@ type Route struct {
 	Path   string
 }
 
-func runGenerate(cmd *cobra.Command, args []string) {
+// newRouteEcho registers every Hub route on a bare Echo instance, without
+// backing services, so routes can be listed and documented.
+func newRouteEcho() *echo.Echo {
 	e := echo.New()
 
 	controllers.Register(
@@ -49,6 +57,35 @@ func runGenerate(cmd *cobra.Command, args []string) {
 		false,
 		"", controllers.Delivery{},
 	)
+
+	hubsdk.RegisterOpenAPI(e, "Opsway Hub API", "1.0.0")
+	return e
+}
+
+// hubOpenAPI renders the route-level OpenAPI document for Hub.
+func hubOpenAPI() ([]byte, error) {
+	rec := httptest.NewRecorder()
+	newRouteEcho().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/openapi.json", nil))
+	var doc map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		return nil, err
+	}
+	out, err := json.MarshalIndent(doc, "", "  ")
+	return append(out, '\n'), err
+}
+
+func runGenerate(cmd *cobra.Command, args []string) {
+	if path, _ := cmd.Flags().GetString("openapi"); path != "" {
+		doc, err := hubOpenAPI()
+		if err != nil {
+			logrus.WithError(err).Fatal("failed to build OpenAPI document")
+		}
+		if err := os.WriteFile(path, doc, 0o644); err != nil {
+			logrus.WithError(err).Fatal("failed to write OpenAPI document")
+		}
+		return
+	}
+	e := newRouteEcho()
 
 	var routes []Route
 	for _, route := range e.Routes() {

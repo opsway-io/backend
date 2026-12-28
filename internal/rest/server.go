@@ -114,6 +114,7 @@ func NewServer(
 		legacyInternalKey,
 		delivery,
 	)
+	hubsdk.RegisterOpenAPI(e, "Opsway Hub API", "1.0.0")
 
 	return &Server{
 		echo:   e,

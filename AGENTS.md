@@ -36,6 +36,7 @@ It also hosts `pkg/hubsdk`, the shared Go module every product imports.
 *   **Never default to a tenant.** Internal endpoints must reject a missing or invalid `tenant` / team header instead of assuming team 1.
 *   **Migrations**: register Hub-owned models in `AutoMigrate` in [cmd/api.go](file:///home/teis/opsway/backend/cmd/api.go).
 *   **Config**: new settings go in `Config` with `mapstructure` tags, in both `config.yaml` and `config.compose.yaml`.
+*   **API docs**: `docs/openapi.json` is generated from the router (also served at `/openapi.json`). After changing routes run `go run . api_list --openapi docs/openapi.json`; `cmd/openapi_test.go` fails otherwise.
 
 ---
 

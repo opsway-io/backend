@@ -1,0 +1,4143 @@
+{
+  "components": {
+    "securitySchemes": {
+      "hubInternalKey": {
+        "description": "The product's internal key; Hub only",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "productSession": {
+        "bearerFormat": "Hub RS256 product session JWT",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "teamApiKey": {
+        "description": "Scoped team API key (opsway_...)",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "title": "Opsway Hub API",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/.well-known/jwks.json": {
+      "get": {
+        "operationId": "get__well_known_jwks_json",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/metrics": {
+      "get": {
+        "operationId": "get_metrics",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "get_openapi_json",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1": {
+      "delete": {
+        "operationId": "delete_v1",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "get_v1",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "patch_v1",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "post_v1",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/auth": {
+      "delete": {
+        "operationId": "delete_v1_auth",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "get_v1_auth",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "patch_v1_auth",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "post_v1_auth",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_auth",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/.well-known/jwks.json": {
+      "get": {
+        "operationId": "get_v1_auth__well_known_jwks_json",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/active-team": {
+      "post": {
+        "operationId": "post_v1_auth_active_team",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/forgot-password": {
+      "post": {
+        "operationId": "post_v1_auth_forgot_password",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/login": {
+      "post": {
+        "operationId": "post_v1_auth_login",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/logout": {
+      "post": {
+        "operationId": "post_v1_auth_logout",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/me": {
+      "get": {
+        "operationId": "get_v1_auth_me",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/product-session": {
+      "post": {
+        "operationId": "post_v1_auth_product_session",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/refresh": {
+      "post": {
+        "operationId": "post_v1_auth_refresh",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/register": {
+      "post": {
+        "operationId": "post_v1_auth_register",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/reset-password": {
+      "post": {
+        "operationId": "post_v1_auth_reset_password",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/billing/catalog": {
+      "get": {
+        "operationId": "get_v1_billing_catalog",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/healthz": {
+      "get": {
+        "operationId": "get_v1_healthz",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/internal/agent-events": {
+      "post": {
+        "operationId": "post_v1_internal_agent_events",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "hubInternalKey": []
+          }
+        ]
+      }
+    },
+    "/v1/internal/agent-triggers": {
+      "get": {
+        "operationId": "get_v1_internal_agent_triggers",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "hubInternalKey": []
+          }
+        ]
+      }
+    },
+    "/v1/internal/notifications/dispatch": {
+      "post": {
+        "operationId": "post_v1_internal_notifications_dispatch",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "hubInternalKey": []
+          }
+        ]
+      }
+    },
+    "/v1/internal/quota-state": {
+      "get": {
+        "operationId": "get_v1_internal_quota_state",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "hubInternalKey": []
+          }
+        ]
+      }
+    },
+    "/v1/internal/teams/{teamId}/integrations": {
+      "get": {
+        "operationId": "get_v1_internal_teams_teamId_integrations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "hubInternalKey": []
+          }
+        ]
+      }
+    },
+    "/v1/internal/teams/{teamId}/members": {
+      "get": {
+        "operationId": "get_v1_internal_teams_teamId_members",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "hubInternalKey": []
+          }
+        ]
+      }
+    },
+    "/v1/internal/usage/ingest": {
+      "post": {
+        "operationId": "post_v1_internal_usage_ingest",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "hubInternalKey": []
+          }
+        ]
+      }
+    },
+    "/v1/internal/validate-api-key": {
+      "post": {
+        "operationId": "post_v1_internal_validate_api_key",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "hubInternalKey": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp": {
+      "post": {
+        "operationId": "post_v1_mcp",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/tools": {
+      "get": {
+        "operationId": "get_v1_mcp_tools",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/platform": {
+      "delete": {
+        "operationId": "delete_v1_platform",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "get_v1_platform",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "patch_v1_platform",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "post_v1_platform",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_platform",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/platform/admin": {
+      "delete": {
+        "operationId": "delete_v1_platform_admin",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "get_v1_platform_admin",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "patch_v1_platform_admin",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "post_v1_platform_admin",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_platform_admin",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/platform/admin/owners": {
+      "get": {
+        "operationId": "get_v1_platform_admin_owners",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "post_v1_platform_admin_owners",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/platform/admin/owners/{userId}": {
+      "delete": {
+        "operationId": "delete_v1_platform_admin_owners_userId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/platform/admin/products": {
+      "get": {
+        "operationId": "get_v1_platform_admin_products",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/platform/admin/products/{product}": {
+      "put": {
+        "operationId": "put_v1_platform_admin_products_product",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "product",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/platform/catalog": {
+      "get": {
+        "operationId": "get_v1_platform_catalog",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/platform/products": {
+      "get": {
+        "operationId": "get_v1_platform_products",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/readyz": {
+      "get": {
+        "operationId": "get_v1_readyz",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/relay/connect": {
+      "get": {
+        "operationId": "get_v1_relay_connect",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams": {
+      "post": {
+        "operationId": "post_v1_teams",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/available": {
+      "post": {
+        "operationId": "post_v1_teams_available",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/invites/accept": {
+      "post": {
+        "operationId": "post_v1_teams_invites_accept",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}": {
+      "delete": {
+        "operationId": "delete_v1_teams_teamId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "get_v1_teams_teamId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "patch_v1_teams_teamId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "post_v1_teams_teamId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_teams_teamId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/agent-config": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_agent_config",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_teams_teamId_agent_config",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/agent-config/test-notification": {
+      "post": {
+        "operationId": "post_v1_teams_teamId_agent_config_test_notification",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/agent-events": {
+      "post": {
+        "operationId": "post_v1_teams_teamId_agent_events",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/agent-triggers": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_agent_triggers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "post_v1_teams_teamId_agent_triggers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/agent-triggers/{ruleId}": {
+      "delete": {
+        "operationId": "delete_v1_teams_teamId_agent_triggers_ruleId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ruleId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_teams_teamId_agent_triggers_ruleId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ruleId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/api-keys": {
+      "delete": {
+        "operationId": "delete_v1_teams_teamId_api_keys",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "get_v1_teams_teamId_api_keys",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "patch_v1_teams_teamId_api_keys",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "post_v1_teams_teamId_api_keys",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_teams_teamId_api_keys",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/api-keys/{keyId}": {
+      "delete": {
+        "operationId": "delete_v1_teams_teamId_api_keys_keyId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "keyId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/apikeys": {
+      "delete": {
+        "operationId": "delete_v1_teams_teamId_apikeys",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "get_v1_teams_teamId_apikeys",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "patch_v1_teams_teamId_apikeys",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "post_v1_teams_teamId_apikeys",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_teams_teamId_apikeys",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/apikeys/{keyId}": {
+      "delete": {
+        "operationId": "delete_v1_teams_teamId_apikeys_keyId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "keyId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/audit-logs": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_audit_logs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/avatar": {
+      "delete": {
+        "operationId": "delete_v1_teams_teamId_avatar",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_teams_teamId_avatar",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/billing/addons": {
+      "post": {
+        "operationId": "post_v1_teams_teamId_billing_addons",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/billing/resume": {
+      "post": {
+        "operationId": "post_v1_teams_teamId_billing_resume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/billing/summary": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_billing_summary",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/checkout-session": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_checkout_session",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/config": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_config",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/create-checkout-session": {
+      "post": {
+        "operationId": "post_v1_teams_teamId_create_checkout_session",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/customer-portal": {
+      "post": {
+        "operationId": "post_v1_teams_teamId_customer_portal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/customer-session": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_customer_session",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/data-planes": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_data_planes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/data-planes/{product}": {
+      "delete": {
+        "operationId": "delete_v1_teams_teamId_data_planes_product",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "get_v1_teams_teamId_data_planes_product",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_teams_teamId_data_planes_product",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/data-planes/{product}/proxy": {
+      "delete": {
+        "operationId": "delete_v1_teams_teamId_data_planes_product_proxy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "get_v1_teams_teamId_data_planes_product_proxy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "patch_v1_teams_teamId_data_planes_product_proxy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "post_v1_teams_teamId_data_planes_product_proxy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_teams_teamId_data_planes_product_proxy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/data-planes/{product}/rotate-token": {
+      "post": {
+        "operationId": "post_v1_teams_teamId_data_planes_product_rotate_token",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/entitlements": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_entitlements",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_teams_teamId_entitlements",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/hub/overview": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_hub_overview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/incidents/{incidentId}/investigations": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_incidents_incidentId_investigations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "incidentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "post_v1_teams_teamId_incidents_incidentId_investigations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "incidentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/integrations/test": {
+      "post": {
+        "operationId": "post_v1_teams_teamId_integrations_test",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/investigations": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_investigations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/investigations/{investigationId}/remediations/{actionId}/approve": {
+      "post": {
+        "operationId": "post_v1_teams_teamId_investigations_investigationId_remediations_actionId_approve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "investigationId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "actionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/investigations/{investigationId}/remediations/{actionId}/reject": {
+      "post": {
+        "operationId": "post_v1_teams_teamId_investigations_investigationId_remediations_actionId_reject",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "investigationId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "actionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/log-settings": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_log_settings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_teams_teamId_log_settings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/logs/services": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_logs_services",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/overage-settings": {
+      "put": {
+        "operationId": "put_v1_teams_teamId_overage_settings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/pantomath/active-product": {
+      "put": {
+        "operationId": "put_v1_teams_teamId_pantomath_active_product",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/pantomath/products": {
+      "post": {
+        "operationId": "post_v1_teams_teamId_pantomath_products",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/pantomath/products/{product}": {
+      "delete": {
+        "operationId": "delete_v1_teams_teamId_pantomath_products_product",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/pantomath/products/{product}/repos": {
+      "delete": {
+        "operationId": "delete_v1_teams_teamId_pantomath_products_product_repos",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "get_v1_teams_teamId_pantomath_products_product_repos",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "post_v1_teams_teamId_pantomath_products_product_repos",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/pantomath/products/{product}/sync": {
+      "post": {
+        "operationId": "post_v1_teams_teamId_pantomath_products_product_sync",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/pantomath/query": {
+      "post": {
+        "operationId": "post_v1_teams_teamId_pantomath_query",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/products": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_products",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/retention-settings": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_retention_settings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_teams_teamId_retention_settings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/service-catalog": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_service_catalog",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "post_v1_teams_teamId_service_catalog",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/service-catalog/resources": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_service_catalog_resources",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/service-catalog/{serviceId}": {
+      "delete": {
+        "operationId": "delete_v1_teams_teamId_service_catalog_serviceId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "serviceId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_teams_teamId_service_catalog_serviceId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "serviceId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/usage": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_usage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/users": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_users",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/users/invites": {
+      "get": {
+        "operationId": "get_v1_teams_teamId_users_invites",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "post_v1_teams_teamId_users_invites",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/users/invites/{email}": {
+      "delete": {
+        "operationId": "delete_v1_teams_teamId_users_invites_email",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "email",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{teamId}/users/{userId}": {
+      "delete": {
+        "operationId": "delete_v1_teams_teamId_users_userId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_teams_teamId_users_userId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/users/{userId}": {
+      "delete": {
+        "operationId": "delete_v1_users_userId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "get_v1_users_userId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "patch_v1_users_userId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "post_v1_users_userId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_users_userId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/users/{userId}/avatar": {
+      "delete": {
+        "operationId": "delete_v1_users_userId_avatar",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_users_userId_avatar",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/users/{userId}/notification-rules": {
+      "get": {
+        "operationId": "get_v1_users_userId_notification_rules",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_v1_users_userId_notification_rules",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/users/{userId}/password": {
+      "put": {
+        "operationId": "put_v1_users_userId_password",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/users/{userId}/password/reset": {
+      "post": {
+        "operationId": "post_v1_users_userId_password_reset",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/users/{userId}/password/reset/new": {
+      "post": {
+        "operationId": "post_v1_users_userId_password_reset_new",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/users/{userId}/teams": {
+      "get": {
+        "operationId": "get_v1_users_userId_teams",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/cloudwatch/{teamId}": {
+      "post": {
+        "operationId": "post_v1_webhooks_cloudwatch_teamId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/datadog/{teamId}": {
+      "post": {
+        "operationId": "post_v1_webhooks_datadog_teamId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/flux/{teamId}": {
+      "post": {
+        "operationId": "post_v1_webhooks_flux_teamId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/github/{teamId}": {
+      "post": {
+        "operationId": "post_v1_webhooks_github_teamId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/gitops/{teamId}": {
+      "post": {
+        "operationId": "post_v1_webhooks_gitops_teamId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/grafana/{teamId}": {
+      "post": {
+        "operationId": "post_v1_webhooks_grafana_teamId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/inbound/{teamId}": {
+      "post": {
+        "operationId": "post_v1_webhooks_inbound_teamId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/new_relic/{teamId}": {
+      "post": {
+        "operationId": "post_v1_webhooks_new_relic_teamId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/prometheus/{teamId}": {
+      "post": {
+        "operationId": "post_v1_webhooks_prometheus_teamId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/sentry/{teamId}": {
+      "post": {
+        "operationId": "post_v1_webhooks_sentry_teamId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "teamId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/stripe": {
+      "post": {
+        "operationId": "post_v1_webhooks_stripe",
+        "responses": {
+          "default": {
+            "description": "See the product documentation."
+          }
+        },
+        "security": [
+          {
+            "productSession": []
+          },
+          {
+            "teamApiKey": []
+          }
+        ]
+      }
+    }
+  }
+}
