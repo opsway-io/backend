@@ -33,6 +33,8 @@ type Identity struct {
 	Plan            string
 	IsPlatformOwner bool
 	Scopes          []string
+	AppID           string
+	AllowedOrigins  []string
 	Entitlements    map[string]EntitlementClaim
 	PlatformVisible []string
 }
@@ -66,12 +68,39 @@ func (id *Identity) HasScope(required string) bool {
 	return false
 }
 
+// IsClientIngestOnly reports whether this identity comes from a publishable
+// write-only client token (opsway_pub_...) restricted to client ingestion endpoints.
+func (id *Identity) IsClientIngestOnly() bool {
+	if id == nil || id.AuthMethod != "api_key" {
+		return false
+	}
+	return isClientIngestScopes(id.Scopes)
+}
+
+func isClientIngestScopes(scopes []string) bool {
+	if len(scopes) == 0 {
+		return false
+	}
+	for _, s := range scopes {
+		if s != "client_ingest" {
+			return false
+		}
+	}
+	return true
+}
+
 type ValidateAPIKeyResponse struct {
-	Valid        bool                        `json:"valid"`
-	TeamID       uint                        `json:"teamId"`
-	Tenant       string                      `json:"tenant"`
-	Scopes       []string                    `json:"scopes"`
-	Entitlements map[string]EntitlementClaim `json:"entitlements"`
+	Valid          bool                        `json:"valid"`
+	TeamID         uint                        `json:"teamId"`
+	Tenant         string                      `json:"tenant"`
+	Scopes         []string                    `json:"scopes"`
+	AppID          string                      `json:"appId,omitempty"`
+	AllowedOrigins []string                    `json:"allowedOrigins,omitempty"`
+	Entitlements   map[string]EntitlementClaim `json:"entitlements"`
+}
+
+func (v *ValidateAPIKeyResponse) IsClientIngestOnly() bool {
+	return v != nil && isClientIngestScopes(v.Scopes)
 }
 
 type QuotaStateResponse struct {

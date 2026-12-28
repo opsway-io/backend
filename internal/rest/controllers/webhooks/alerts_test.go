@@ -24,6 +24,9 @@ func (f *fakeKeys) Create(context.Context, uint, string) (string, error) { retur
 func (f *fakeKeys) CreateWithOptions(context.Context, uint, string, []string, *time.Time) (string, error) {
 	return "", nil
 }
+func (f *fakeKeys) CreateWithMetadata(context.Context, uint, string, []string, *time.Time, string, []string) (string, error) {
+	return "", nil
+}
 func (f *fakeKeys) GetByTeamID(context.Context, uint) (*[]entities.APIKey, error) { return nil, nil }
 func (f *fakeKeys) Delete(context.Context, uint, uint) error                      { return nil }
 func (f *fakeKeys) GetByPlaintext(_ context.Context, raw string) (*entities.APIKey, error) {

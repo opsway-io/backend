@@ -208,7 +208,7 @@ func (c *Client) ResolveTeamID(r *http.Request) (uint, error) {
 	switch {
 	case token == "":
 	case strings.HasPrefix(token, "opsway_"):
-		if res, err := c.ValidateAPIKey(r.Context(), token); err == nil && res != nil && res.Valid && res.TeamID > 0 {
+		if res, err := c.ValidateAPIKey(r.Context(), token); err == nil && res != nil && res.Valid && res.TeamID > 0 && !res.IsClientIngestOnly() {
 			return res.TeamID, nil
 		}
 	default:

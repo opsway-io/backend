@@ -36,6 +36,10 @@ func ApiKeyGuardFactory(logger *logrus.Entry, apiKeyService apikey.Service) func
 					l.Debug("invalid api key")
 					return echo.ErrUnauthorized
 				}
+				if apiKey.IsClientIngestOnly() {
+					l.Debug("publishable client_ingest key rejected on management route")
+					return echo.ErrForbidden
+				}
 
 				l.Debug("apikey guard passed")
 

@@ -62,6 +62,7 @@ var Products = []Product{
 	{Slug: "pantomath", Name: "Agent Context", Description: "Product, code and infrastructure context for AI agents.", Suite: "pantomath", Host: "agent-context.opsway.eu", ToolPrefix: "pantomath", UnprefixedUpstreamTools: true,
 		ToolAliases: map[string]string{"pantomath.ask_codebase": "ask_pantomath"}, Aliases: []string{"agent-context", "agent_context"}, BYOC: true},
 	{Slug: "changes", Name: "Change Intelligence", Description: "Deploy, GitOps and IaC change timelines correlated with incidents.", Suite: "hub", Host: "changes.opsway.eu", ToolPrefix: "changes", BYOC: true},
+	{Slug: "baas", Name: "App Backend (BaaS)", Description: "Per-app end-user auth, owner-scoped sync store, and secret-backed server functions.", Suite: "hub", Host: "baas.opsway.eu", ToolPrefix: "baas", BYOC: true},
 }
 
 // ProductBySlug finds a product by canonical slug or legacy alias.

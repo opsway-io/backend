@@ -65,6 +65,10 @@ func (c *Client) AuthMiddleware() echo.MiddlewareFunc {
 				if err != nil || validated == nil || !validated.Valid {
 					return echo.ErrUnauthorized
 				}
+				// Publishable client keys are write-only and restricted to ClientIngestMiddleware routes.
+				if validated.IsClientIngestOnly() {
+					return echo.ErrForbidden
+				}
 				role := "MEMBER"
 				for _, s := range validated.Scopes {
 					if s == "all" || s == "admin" {
@@ -73,12 +77,14 @@ func (c *Client) AuthMiddleware() echo.MiddlewareFunc {
 					}
 				}
 				ctx.Set(identityContextKey, &Identity{
-					AuthMethod:   "api_key",
-					TeamID:       validated.TeamID,
-					TenantID:     validated.Tenant,
-					Role:         role,
-					Scopes:       validated.Scopes,
-					Entitlements: validated.Entitlements,
+					AuthMethod:     "api_key",
+					TeamID:         validated.TeamID,
+					TenantID:       validated.Tenant,
+					Role:           role,
+					Scopes:         validated.Scopes,
+					AppID:          validated.AppID,
+					AllowedOrigins: validated.AllowedOrigins,
+					Entitlements:   validated.Entitlements,
 				})
 				return next(ctx)
 			}

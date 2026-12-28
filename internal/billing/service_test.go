@@ -171,7 +171,7 @@ func TestResetPeriodUsageAndSetProductEnabled(t *testing.T) {
 	svc := NewService(Config{}, db)
 	ents, err := svc.GetEntitlements(context.Background(), team.ID)
 	require.NoError(t, err)
-	assert.Len(t, ents, 12)
+	assert.Len(t, ents, 13)
 
 	// Simulate usage
 	require.NoError(t, db.Model(&entities.TeamEntitlement{}).

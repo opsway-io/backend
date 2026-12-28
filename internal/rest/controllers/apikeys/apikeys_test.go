@@ -28,6 +28,9 @@ func (s *stubAPIKeyService) Create(ctx context.Context, teamID uint, name string
 func (s *stubAPIKeyService) CreateWithOptions(ctx context.Context, teamID uint, name string, scopes []string, expiresAt *time.Time) (string, error) {
 	return "", nil
 }
+func (s *stubAPIKeyService) CreateWithMetadata(ctx context.Context, teamID uint, name string, scopes []string, expiresAt *time.Time, appID string, allowedOrigins []string) (string, error) {
+	return "opsway_pub_testkey", nil
+}
 func (s *stubAPIKeyService) GetByTeamID(ctx context.Context, teamID uint) (*[]entities.APIKey, error) {
 	return &s.keys, nil
 }

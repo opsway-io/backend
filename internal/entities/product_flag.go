@@ -48,6 +48,7 @@ func AllProducts() []ProductSlug {
 		ProductLLM,
 		ProductFinOps,
 		ProductSecurity,
+		ProductBaaS,
 	}
 }
 

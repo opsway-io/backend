@@ -117,6 +117,9 @@ finops:
 security:
   url: "http://security:8080"
 
+baas:
+  url: "http://baas:8080"
+
 pantomath:
   enabled: true
   url: "http://pantomath:8000"

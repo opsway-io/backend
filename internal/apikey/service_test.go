@@ -109,4 +109,26 @@ func TestAPIKeyCreateScopesExpiryAndTouch(t *testing.T) {
 	if _, err := svc.CreateWithOptions(ctx, 7, "Mixed Bad Scope", []string{"ingest", "root"}, nil); !errors.Is(err, ErrInvalidScope) {
 		t.Fatalf("expected ErrInvalidScope for mixed unknown scope, got %v", err)
 	}
+
+	// Publishable client_ingest key: gets opsway_pub_ prefix, metadata, and cannot mix privileged scopes
+	pubPlain, err := svc.CreateWithMetadata(ctx, 7, "Calibrate Android", []string{"client_ingest"}, nil, "app.calibrate", []string{"https://calibrate.app/"})
+	if err != nil {
+		t.Fatalf("CreateWithMetadata failed: %v", err)
+	}
+	if !strings.HasPrefix(pubPlain, "opsway_pub_") {
+		t.Fatalf("expected opsway_pub_ prefix, got %s", pubPlain)
+	}
+	pubKey, err := svc.GetByPlaintext(ctx, pubPlain)
+	if err != nil || pubKey == nil || !pubKey.IsClientIngestOnly() {
+		t.Fatalf("expected publishable client_ingest key, got %+v err=%v", pubKey, err)
+	}
+	if pubKey.AppID != "app.calibrate" || len(pubKey.AllowedOrigins) != 1 || pubKey.AllowedOrigins[0] != "https://calibrate.app" {
+		t.Fatalf("unexpected metadata: %+v", pubKey)
+	}
+	if _, err := svc.CreateWithMetadata(ctx, 7, "Mixed Client", []string{"client_ingest", "read"}, nil, "", nil); !errors.Is(err, ErrInvalidScope) {
+		t.Fatalf("expected ErrInvalidScope when mixing client_ingest with read, got %v", err)
+	}
+	if _, err := svc.CreateWithMetadata(ctx, 7, "Bad Origin", []string{"client_ingest"}, nil, "", []string{"javascript:alert(1)"}); !errors.Is(err, ErrInvalidOrigin) {
+		t.Fatalf("expected ErrInvalidOrigin for invalid origin, got %v", err)
+	}
 }

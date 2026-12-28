@@ -39,6 +39,7 @@ func SupportedDataPlaneProducts() []ProductSlug {
 		ProductLLM,
 		ProductFinOps,
 		ProductSecurity,
+		ProductBaaS,
 	}
 }
 

@@ -745,11 +745,13 @@ func (h *Handlers) PostInternalValidateAPIKey(c echo.Context) error {
 		}
 	}
 	return c.JSON(http.StatusOK, map[string]interface{}{
-		"valid":        true,
-		"teamId":       apiKey.TeamID,
-		"tenant":       fmt.Sprintf("team_%d", apiKey.TeamID),
-		"scopes":       scopes,
-		"entitlements": entMap,
+		"valid":          true,
+		"teamId":         apiKey.TeamID,
+		"tenant":         fmt.Sprintf("team_%d", apiKey.TeamID),
+		"scopes":         scopes,
+		"appId":          apiKey.AppID,
+		"allowedOrigins": apiKey.AllowedOrigins,
+		"entitlements":   entMap,
 	})
 }
 

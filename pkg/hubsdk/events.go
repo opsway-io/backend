@@ -25,6 +25,8 @@ const (
 	EventIncidentResolved           = "incidents.incident.resolved"
 	EventChangeDeployed             = "changes.change.deployed"
 	EventInvestigationCompleted     = "agents.investigation.completed"
+	EventAppCrashRegression         = "traces.app.crash_regression"
+	EventAppCrashSpike              = "traces.app.crash_spike"
 )
 
 const (

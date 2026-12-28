@@ -37,6 +37,9 @@ func (s *stubAPIKeySvc) Create(_ context.Context, _ uint, _ string) (string, err
 func (s *stubAPIKeySvc) CreateWithOptions(_ context.Context, _ uint, _ string, _ []string, _ *time.Time) (string, error) {
 	return "", nil
 }
+func (s *stubAPIKeySvc) CreateWithMetadata(_ context.Context, _ uint, _ string, _ []string, _ *time.Time, _ string, _ []string) (string, error) {
+	return "", nil
+}
 func (s *stubAPIKeySvc) GetByTeamID(_ context.Context, _ uint) (*[]entities.APIKey, error) {
 	return nil, nil
 }

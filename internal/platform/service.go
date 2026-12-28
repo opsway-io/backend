@@ -102,6 +102,8 @@ func defaultDescription(p entities.ProductSlug) string {
 		return "Cloud, Kubernetes, and LLM cost allocation with spend spike anomaly detection and rightsizing recommendations"
 	case entities.ProductSecurity:
 		return "Runtime-aware CVE prioritization, secret leak & K8s misconfiguration posture scoring, and automated remediation"
+	case entities.ProductBaaS:
+		return "Per-app end-user auth, owner-scoped offline sync database, and secret-backed server proxy functions"
 	default:
 		return ""
 	}

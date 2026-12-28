@@ -22,13 +22,15 @@ type GetApiKeysResponse struct {
 }
 
 type GetApiKeysResponseApiKey struct {
-	ID         uint     `json:"id"`
-	Name       string   `json:"name"`
-	Prefix     string   `json:"prefix"`
-	Scopes     []string `json:"scopes"`
-	ExpiresAt  *string  `json:"expiresAt,omitempty"`
-	LastUsedAt *string  `json:"lastUsedAt,omitempty"`
-	CreatedAt  string   `json:"createdAt"`
+	ID             uint     `json:"id"`
+	Name           string   `json:"name"`
+	Prefix         string   `json:"prefix"`
+	Scopes         []string `json:"scopes"`
+	AppID          string   `json:"appId,omitempty"`
+	AllowedOrigins []string `json:"allowedOrigins,omitempty"`
+	ExpiresAt      *string  `json:"expiresAt,omitempty"`
+	LastUsedAt     *string  `json:"lastUsedAt,omitempty"`
+	CreatedAt      string   `json:"createdAt"`
 }
 
 func (h *Handlers) GetApiKeys(c hs.AuthenticatedContext) error {
@@ -74,13 +76,15 @@ func (h *Handlers) newGetApiKeysResponse(keys *[]entities.APIKey) *GetApiKeysRes
 			lastUsedAt = &formatted
 		}
 		resp.ApiKeys[i] = GetApiKeysResponseApiKey{
-			ID:         k.ID,
-			Name:       k.Name,
-			Prefix:     prefix,
-			Scopes:     scopes,
-			ExpiresAt:  expiresAt,
-			LastUsedAt: lastUsedAt,
-			CreatedAt:  k.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
+			ID:             k.ID,
+			Name:           k.Name,
+			Prefix:         prefix,
+			Scopes:         scopes,
+			AppID:          k.AppID,
+			AllowedOrigins: k.AllowedOrigins,
+			ExpiresAt:      expiresAt,
+			LastUsedAt:     lastUsedAt,
+			CreatedAt:      k.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
 		}
 	}
 
@@ -88,10 +92,12 @@ func (h *Handlers) newGetApiKeysResponse(keys *[]entities.APIKey) *GetApiKeysRes
 }
 
 type PostApiKeyRequest struct {
-	TeamID        uint     `param:"teamId" validate:"required,numeric,gte=0"`
-	Name          string   `json:"name" validate:"required,max=255"`
-	Scopes        []string `json:"scopes"`
-	ExpiresInDays *int     `json:"expiresInDays"`
+	TeamID         uint     `param:"teamId" validate:"required,numeric,gte=0"`
+	Name           string   `json:"name" validate:"required,max=255"`
+	Scopes         []string `json:"scopes"`
+	AppID          string   `json:"appId" validate:"max=128"`
+	AllowedOrigins []string `json:"allowedOrigins"`
+	ExpiresInDays  *int     `json:"expiresInDays"`
 }
 
 type PostApiKeyResponse struct {
@@ -116,9 +122,9 @@ func (h *Handlers) PostApiKey(c hs.AuthenticatedContext) error {
 		expiresAt = &exp
 	}
 
-	plaintextKey, err := h.ApiKeyService.CreateWithOptions(c.Request().Context(), req.TeamID, req.Name, req.Scopes, expiresAt)
+	plaintextKey, err := h.ApiKeyService.CreateWithMetadata(c.Request().Context(), req.TeamID, req.Name, req.Scopes, expiresAt, req.AppID, req.AllowedOrigins)
 	if err != nil {
-		if errors.Is(err, apikey.ErrInvalidScope) {
+		if errors.Is(err, apikey.ErrInvalidScope) || errors.Is(err, apikey.ErrInvalidOrigin) {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
 		c.Log.WithError(err).Error("failed to create api key")

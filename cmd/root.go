@@ -62,6 +62,7 @@ type Config struct {
 	LLM        ProductServiceConfig `mapstructure:"llm"`
 	FinOps     ProductServiceConfig `mapstructure:"finops"`
 	Security   ProductServiceConfig `mapstructure:"security"`
+	BaaS       ProductServiceConfig `mapstructure:"baas"`
 }
 
 type TelegramConfig struct {
@@ -116,6 +117,7 @@ func (c *Config) productEndpoints() map[string]products.Endpoint {
 		"llm":           ep(c.LLM.URL, c.LLM.InternalKey),
 		"finops":        ep(c.FinOps.URL, c.FinOps.InternalKey),
 		"security":      ep(c.Security.URL, c.Security.InternalKey),
+		"baas":          ep(c.BaaS.URL, c.BaaS.InternalKey),
 	}
 }
 
