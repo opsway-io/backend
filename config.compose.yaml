@@ -59,8 +59,8 @@ team:
 
 stripe:
   publishable_key: pk_test_51NjhPuAAd26uMX
-  secret_key: "sk_test_51NjhPuAAd26uMXu2QkGAVDTZDLYGRQB2oxqWkZfH6j4XUOIg2HBOOKB5wRL25vOo0VkpfjnxXnP0aZ8NZqvqex3N00JZU6eD2H"
-  webhook_secret: "whsec_4665482442d698095ed89e386c0069beb54a1ba141a371edd4e8e0c5126d7568"
+  secret_key: "" # set STRIPE_SECRET_KEY (Stripe test key) in your environment
+  webhook_secret: "" # set STRIPE_WEBHOOK_SECRET in your environment
   domain: http://localhost:5173
   currency: "eur"
   pro_price_id: "price_1QyF7nAAd26uMXu2Z04p59ce"

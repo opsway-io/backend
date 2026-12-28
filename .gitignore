@@ -16,3 +16,9 @@ secrets.yaml
 *.test
 *.out
 main
+
+# local scratch artefacts
+cookies.txt
+*.diff
+*.tar.gz
+/opsway-api
