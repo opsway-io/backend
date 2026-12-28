@@ -15,7 +15,9 @@ import "github.com/opsway-io/backend/pkg/hubsdk"
 | Internal endpoints | `Client.RequireInternal`, `TenantQueryParam`, `ProductUsageSnapshot` |
 | Quotas | `Client.GetQuotaState`, `Client.IngestUsage` |
 | Notifications | `Client.DispatchNotification` |
-| Lifecycle | `Client.SubscribeLifecycle` (`hub.lifecycle` Redis stream) |
+| Lifecycle | `Client.SubscribeLifecycle` (`hub.lifecycle` Redis stream, Hub → products) |
+| Product events | `PublishEvent`, `SubscribeEvents` on `opsway.events` (product → product), typed `Event*` constants |
+| Catalog | `Products`, `Suites`, `ProductBySlug`, `CanonicalSlug`, `ProductForTool` |
 | MCP | `Client.MCPHandler(MCPServer{...})`, `StringArg`, `IntArg` |
 | Server | `NewEcho`, `RegisterHealth`, `RateLimiter`, `TooManyRequests`, `Serve`, `NewClientFromEnv`, `EnvOr` |
 
@@ -35,6 +37,7 @@ team.GET("/things", listThings)
 
 e.POST("/mcp", hub.MCPHandler(hubsdk.MCPServer{Name: "opsway-example", Tools: tools, Call: callTool}))
 hub.SubscribeLifecycle(ctx, rdb, "product-example", hostname, hubsdk.LifecycleHandlers{OnTeamDeleted: purge})
+hubsdk.SubscribeEvents(ctx, rdb, "product-example", hostname, onEvent, "monitoring.incident.")
 
 return hubsdk.Serve(ctx, e, 8080, logger)
 ```
