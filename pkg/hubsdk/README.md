@@ -19,7 +19,7 @@ import "github.com/opsway-io/backend/pkg/hubsdk"
 | Product events | `PublishEvent`, `SubscribeEvents` on `opsway.events` (product → product), typed `Event*` constants |
 | Catalog | `Products`, `Suites`, `ProductBySlug`, `CanonicalSlug`, `ProductForTool` |
 | MCP | `Client.MCPHandler(MCPServer{...})`, `StringArg`, `IntArg` |
-| Server | `NewEcho`, `RegisterHealth`, `RateLimiter`, `TooManyRequests`, `Serve`, `NewClientFromEnv`, `EnvOr` |
+| Server | `NewEcho`, `RegisterHealth`, `RegisterOpenAPI` (route-level `/openapi.json`), `RateLimiter`, `TooManyRequests`, `Serve`, `NewClientFromEnv`, `EnvOr` |
 
 ## Minimal product server
 
