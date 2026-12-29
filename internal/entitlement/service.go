@@ -27,37 +27,32 @@ func (s *serviceImpl) GetEntitlements(ctx context.Context, teamID uint) ([]entit
 		return nil, err
 	}
 
-	if len(entitlements) == 0 {
-		defaults := []entities.ProductSlug{
-			entities.ProductMonitoring,
-			entities.ProductLogSearch,
-			entities.ProductPantomath,
-			entities.ProductManagedAgent,
-			entities.ProductTraces,
-			entities.ProductIncidents,
-			entities.ProductRunbooks,
-			entities.ProductChanges,
-			entities.ProductClusters,
-			entities.ProductLLM,
-			entities.ProductFinOps,
-			entities.ProductSecurity,
-			entities.ProductBaaS,
-		}
-		for _, prod := range defaults {
-			ent := entities.TeamEntitlement{
-				TeamID:       teamID,
-				Product:      prod,
-				Tier:         entities.EntitlementTierFree,
-				Enabled:      true,
-				MonthlyQuota: entities.DefaultMonthlyQuota(prod, entities.EntitlementTierFree),
-				CurrentUsage: 0,
-			}
-			_ = s.db.WithContext(ctx).Create(&ent).Error
-			entitlements = append(entitlements, ent)
+	byProduct := make(map[entities.ProductSlug]entities.TeamEntitlement, len(entitlements))
+	filtered := make([]entities.TeamEntitlement, 0, len(entitlements))
+	for _, ent := range entitlements {
+		if entities.IsBillableProduct(ent.Product) {
+			byProduct[ent.Product] = ent
+			filtered = append(filtered, ent)
 		}
 	}
 
-	return entitlements, nil
+	for _, prod := range entities.AllProducts() {
+		if _, exists := byProduct[prod]; exists {
+			continue
+		}
+		ent := entities.TeamEntitlement{
+			TeamID:       teamID,
+			Product:      prod,
+			Tier:         entities.EntitlementTierFree,
+			Enabled:      true,
+			MonthlyQuota: entities.DefaultMonthlyQuota(prod, entities.EntitlementTierFree),
+			CurrentUsage: 0,
+		}
+		_ = s.db.WithContext(ctx).Create(&ent).Error
+		filtered = append(filtered, ent)
+	}
+
+	return filtered, nil
 }
 
 func (s *serviceImpl) UpdateEntitlement(ctx context.Context, teamID uint, product entities.ProductSlug, tier entities.EntitlementTier, enabled bool) (*entities.TeamEntitlement, error) {

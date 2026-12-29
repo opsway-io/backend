@@ -193,7 +193,7 @@ func TestCallTool_UnknownAndUndeployedProducts(t *testing.T) {
 	if !res.IsError || !strings.Contains(res.Content[0].Text, "unknown tool") {
 		t.Fatalf("unexpected result for unknown tool: %+v", res)
 	}
-	res, _ = gw.CallTool(context.Background(), 1, "finops.get_spend", nil)
+	res, _ = gw.CallTool(context.Background(), 1, "clusters.get_summary", nil)
 	if !res.IsError || !strings.Contains(res.Content[0].Text, "not configured") {
 		t.Fatalf("unexpected result for undeployed product: %+v", res)
 	}

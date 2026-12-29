@@ -78,6 +78,9 @@ type ManagedAgentUsage struct {
 	RemediationsSuggested int64                    `json:"remediationsSuggested"`
 	RemediationsExecuted  int64                    `json:"remediationsExecuted"`
 	ActiveTriggerRules    int64                    `json:"activeTriggerRules"`
+	RunbooksTotal         int64                    `json:"runbooksTotal"`
+	RunbookExecutions     int64                    `json:"runbookExecutions"`
+	LLMRequests           int64                    `json:"llmRequests"`
 }
 
 type PantomathUsage struct {
@@ -113,16 +116,6 @@ type IncidentsUsage struct {
 	Postmortems        int64                    `json:"postmortems"`
 }
 
-type RunbooksUsage struct {
-	Tier                entities.EntitlementTier `json:"tier"`
-	Enabled             bool                     `json:"enabled"`
-	Quotas              []QuotaItem              `json:"quotas"`
-	RunbooksTotal       int64                    `json:"runbooksTotal"`
-	ExecutionsTotal     int64                    `json:"executionsTotal"`
-	PendingApprovals    int64                    `json:"pendingApprovals"`
-	SucceededExecutions int64                    `json:"succeededExecutions"`
-}
-
 type ChangesUsage struct {
 	Tier              entities.EntitlementTier `json:"tier"`
 	Enabled           bool                     `json:"enabled"`
@@ -134,28 +127,13 @@ type ChangesUsage struct {
 }
 
 type ClustersUsage struct {
-	Tier       entities.EntitlementTier `json:"tier"`
-	Enabled    bool                     `json:"enabled"`
-	Quotas     []QuotaItem              `json:"quotas"`
-	Clusters   int64                    `json:"clusters"`
-	Nodes      int64                    `json:"nodes"`
-	Pods       int64                    `json:"pods"`
-	OpenIssues int64                    `json:"openIssues"`
-}
-
-type LLMUsage struct {
-	Tier     entities.EntitlementTier `json:"tier"`
-	Enabled  bool                     `json:"enabled"`
-	Quotas   []QuotaItem              `json:"quotas"`
-	Requests int64                    `json:"requests"`
-	Tokens   int64                    `json:"tokens"`
-	Policies int64                    `json:"policies"`
-}
-
-type FinOpsUsage struct {
 	Tier            entities.EntitlementTier `json:"tier"`
 	Enabled         bool                     `json:"enabled"`
 	Quotas          []QuotaItem              `json:"quotas"`
+	Clusters        int64                    `json:"clusters"`
+	Nodes           int64                    `json:"nodes"`
+	Pods            int64                    `json:"pods"`
+	OpenIssues      int64                    `json:"openIssues"`
 	TrackedServices int64                    `json:"trackedServices"`
 	OpenAnomalies   int64                    `json:"openAnomalies"`
 }
@@ -176,11 +154,8 @@ type ProductsUsage struct {
 	Pantomath    PantomathUsage    `json:"pantomath"`
 	Traces       TracesUsage       `json:"traces"`
 	Incidents    IncidentsUsage    `json:"incidents"`
-	Runbooks     RunbooksUsage     `json:"runbooks"`
 	Changes      ChangesUsage      `json:"changes"`
 	Clusters     ClustersUsage     `json:"clusters"`
-	LLM          LLMUsage          `json:"llm"`
-	FinOps       FinOpsUsage       `json:"finops"`
 	Security     SecurityUsage     `json:"security"`
 }
 
@@ -825,6 +800,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	var managedRuns, byoaRuns, activeTriggerRules, logTriggerRules int64
 	var logTriggeredInv, pantoTriggeredInv int64
 	var remediationsSuggested, remediationsExecuted int64
+	var runbooksTotal, runbookExecutions, llmRequests int64
 
 	type invAgg struct {
 		TotalTokens int64
@@ -869,6 +845,15 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 		}
 		if v, ok := agentsSnap.Stats["pantomathTriggeredInvestigations"]; ok {
 			pantoTriggeredInv = v
+		}
+		if v, ok := agentsSnap.Stats["runbooksTotal"]; ok {
+			runbooksTotal = v
+		}
+		if v, ok := agentsSnap.Stats["runbookExecutions"]; ok {
+			runbookExecutions = v
+		}
+		if v, ok := agentsSnap.Stats["llmRequests"]; ok {
+			llmRequests = v
 		}
 	} else {
 		// Fold pushed usage_daily_counters (from POST /v1/internal/usage/ingest) when standalone pull was unavailable.
@@ -1177,24 +1162,6 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	}
 	incQuota := buildQuotaItem("incidents", "Monthly Incidents", float64(incTotal), incLimit, "incidents", nil)
 
-	rbEnt := getEnt(entities.ProductRunbooks)
-	var rbTotal, rbExecs, rbPending, rbSucceeded int64
-	rbSnap, rbErr := s.fetchProductUsage(ctx, entities.ProductRunbooks, teamID, from, to)
-	if rbErr != nil {
-		upstreamErrors[entities.ProductRunbooks] = true
-	}
-	if rbSnap != nil && rbErr == nil {
-		rbTotal = rbSnap.Stats["runbooks"]
-		rbExecs = rbSnap.Stats["executions"]
-		rbPending = rbSnap.Stats["pendingApprovals"]
-		rbSucceeded = rbSnap.Stats["succeededExecutions"]
-	}
-	rbLimit := float64(entities.DefaultMonthlyQuota(entities.ProductRunbooks, rbEnt.Tier))
-	if rbEnt.MonthlyQuota != 0 {
-		rbLimit = float64(rbEnt.MonthlyQuota)
-	}
-	rbQuota := buildQuotaItem("executions", "Monthly Executions", float64(rbExecs), rbLimit, "executions", nil)
-
 	chEnt := getEnt(entities.ProductChanges)
 	var chTotal, chProd, chHighRisk, chRollbacks int64
 	chSnap, chErr := s.fetchProductUsage(ctx, entities.ProductChanges, teamID, from, to)
@@ -1214,7 +1181,7 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 	chQuota := buildQuotaItem("changes", "Monthly Changes", float64(chTotal), chLimit, "changes", nil)
 
 	clEnt := getEnt(entities.ProductClusters)
-	var clClusters, clNodes, clPods, clOpenIssues int64
+	var clClusters, clNodes, clPods, clOpenIssues, clTrackedServices, clOpenAnomalies int64
 	if clSnap, clErr := s.fetchProductUsage(ctx, entities.ProductClusters, teamID, from, to); clErr != nil {
 		upstreamErrors[entities.ProductClusters] = true
 	} else if clSnap != nil {
@@ -1222,41 +1189,14 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 		clNodes = clSnap.Stats["nodes"]
 		clPods = clSnap.Stats["pods"]
 		clOpenIssues = clSnap.Stats["openIssues"]
+		clTrackedServices = clSnap.Stats["trackedServices"]
+		clOpenAnomalies = clSnap.Stats["openAnomalies"]
 	}
 	clLimit := float64(entities.DefaultMonthlyQuota(entities.ProductClusters, clEnt.Tier))
 	if clEnt.MonthlyQuota != 0 {
 		clLimit = float64(clEnt.MonthlyQuota)
 	}
 	clQuota := buildQuotaItem("nodes", "Kubernetes Nodes", float64(clNodes), clLimit, "nodes", nil)
-
-	llmEnt := getEnt(entities.ProductLLM)
-	var llmReqs, llmTokens, llmPolicies int64
-	if llmSnap, llmErr := s.fetchProductUsage(ctx, entities.ProductLLM, teamID, from, to); llmErr != nil {
-		upstreamErrors[entities.ProductLLM] = true
-	} else if llmSnap != nil {
-		llmReqs = llmSnap.Stats["requests"]
-		llmTokens = llmSnap.Stats["tokens"]
-		llmPolicies = llmSnap.Stats["policies"]
-	}
-	llmLimit := float64(entities.DefaultMonthlyQuota(entities.ProductLLM, llmEnt.Tier))
-	if llmEnt.MonthlyQuota != 0 {
-		llmLimit = float64(llmEnt.MonthlyQuota)
-	}
-	llmQuota := buildQuotaItem("requests", "Monthly LLM Requests", float64(llmReqs), llmLimit, "requests", nil)
-
-	finEnt := getEnt(entities.ProductFinOps)
-	var finServices, finAnomalies int64
-	if finSnap, finErr := s.fetchProductUsage(ctx, entities.ProductFinOps, teamID, from, to); finErr != nil {
-		upstreamErrors[entities.ProductFinOps] = true
-	} else if finSnap != nil {
-		finServices = finSnap.Stats["trackedServices"]
-		finAnomalies = finSnap.Stats["openAnomalies"]
-	}
-	finLimit := float64(entities.DefaultMonthlyQuota(entities.ProductFinOps, finEnt.Tier))
-	if finEnt.MonthlyQuota != 0 {
-		finLimit = float64(finEnt.MonthlyQuota)
-	}
-	finQuota := buildQuotaItem("services", "Tracked Services", float64(finServices), finLimit, "services", nil)
 
 	secEnt := getEnt(entities.ProductSecurity)
 	var secFindings, secOpen, secCritReachable int64
@@ -1279,11 +1219,8 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 		entities.IsPaidTier(pantoEnt.Tier) ||
 		entities.IsPaidTier(tracesEnt.Tier) ||
 		entities.IsPaidTier(incEnt.Tier) ||
-		entities.IsPaidTier(rbEnt.Tier) ||
 		entities.IsPaidTier(chEnt.Tier) ||
 		entities.IsPaidTier(clEnt.Tier) ||
-		entities.IsPaidTier(llmEnt.Tier) ||
-		entities.IsPaidTier(finEnt.Tier) ||
 		entities.IsPaidTier(secEnt.Tier) ||
 		entities.IsPaidTier(entities.NormalizeTier(string(team.PaymentPlan)))
 	if platEnt, ok := entMap[entities.ProductPlatform]; ok && entities.IsPaidTier(platEnt.Tier) && platEnt.Enabled {
@@ -1419,6 +1356,9 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 				RemediationsSuggested: remediationsSuggested,
 				RemediationsExecuted:  remediationsExecuted,
 				ActiveTriggerRules:    activeTriggerRules,
+				RunbooksTotal:         runbooksTotal,
+				RunbookExecutions:     runbookExecutions,
+				LLMRequests:           llmRequests,
 			},
 			Pantomath: PantomathUsage{
 				Tier:    pantoEnt.Tier,
@@ -1454,15 +1394,6 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 				EscalationPolicies: incPolicies,
 				Postmortems:        incPostmortems,
 			},
-			Runbooks: RunbooksUsage{
-				Tier:                rbEnt.Tier,
-				Enabled:             rbEnt.Enabled,
-				Quotas:              []QuotaItem{rbQuota},
-				RunbooksTotal:       rbTotal,
-				ExecutionsTotal:     rbExecs,
-				PendingApprovals:    rbPending,
-				SucceededExecutions: rbSucceeded,
-			},
 			Changes: ChangesUsage{
 				Tier:              chEnt.Tier,
 				Enabled:           chEnt.Enabled,
@@ -1473,28 +1404,15 @@ func (s *serviceImpl) GetTeamUsage(ctx context.Context, teamID uint, from, to ti
 				Rollbacks:         chRollbacks,
 			},
 			Clusters: ClustersUsage{
-				Tier:       clEnt.Tier,
-				Enabled:    clEnt.Enabled,
-				Quotas:     []QuotaItem{clQuota},
-				Clusters:   clClusters,
-				Nodes:      clNodes,
-				Pods:       clPods,
-				OpenIssues: clOpenIssues,
-			},
-			LLM: LLMUsage{
-				Tier:     llmEnt.Tier,
-				Enabled:  llmEnt.Enabled,
-				Quotas:   []QuotaItem{llmQuota},
-				Requests: llmReqs,
-				Tokens:   llmTokens,
-				Policies: llmPolicies,
-			},
-			FinOps: FinOpsUsage{
-				Tier:            finEnt.Tier,
-				Enabled:         finEnt.Enabled,
-				Quotas:          []QuotaItem{finQuota},
-				TrackedServices: finServices,
-				OpenAnomalies:   finAnomalies,
+				Tier:            clEnt.Tier,
+				Enabled:         clEnt.Enabled,
+				Quotas:          []QuotaItem{clQuota},
+				Clusters:        clClusters,
+				Nodes:           clNodes,
+				Pods:            clPods,
+				OpenIssues:      clOpenIssues,
+				TrackedServices: clTrackedServices,
+				OpenAnomalies:   clOpenAnomalies,
 			},
 			Security: SecurityUsage{
 				Tier:              secEnt.Tier,

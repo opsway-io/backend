@@ -56,11 +56,8 @@ type Config struct {
 	Agents     ProductServiceConfig `mapstructure:"agents"`
 	Traces     ProductServiceConfig `mapstructure:"traces"`
 	Incidents  ProductServiceConfig `mapstructure:"incidents"`
-	Runbooks   ProductServiceConfig `mapstructure:"runbooks"`
 	Changes    ProductServiceConfig `mapstructure:"changes"`
 	Clusters   ProductServiceConfig `mapstructure:"clusters"`
-	LLM        ProductServiceConfig `mapstructure:"llm"`
-	FinOps     ProductServiceConfig `mapstructure:"finops"`
 	Security   ProductServiceConfig `mapstructure:"security"`
 	BaaS       ProductServiceConfig `mapstructure:"baas"`
 }
@@ -111,11 +108,8 @@ func (c *Config) productEndpoints() map[string]products.Endpoint {
 		"managed_agent": ep(c.Agents.URL, c.Agents.InternalKey),
 		"traces":        ep(c.Traces.URL, c.Traces.InternalKey),
 		"incidents":     ep(c.Incidents.URL, c.Incidents.InternalKey),
-		"runbooks":      ep(c.Runbooks.URL, c.Runbooks.InternalKey),
 		"changes":       ep(c.Changes.URL, c.Changes.InternalKey),
 		"clusters":      ep(c.Clusters.URL, c.Clusters.InternalKey),
-		"llm":           ep(c.LLM.URL, c.LLM.InternalKey),
-		"finops":        ep(c.FinOps.URL, c.FinOps.InternalKey),
 		"security":      ep(c.Security.URL, c.Security.InternalKey),
 		"baas":          ep(c.BaaS.URL, c.BaaS.InternalKey),
 	}

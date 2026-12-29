@@ -8,12 +8,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/opsway-io/backend/internal/entities"
+	"github.com/opsway-io/backend/internal/notification/email/templates"
 	"github.com/opsway-io/backend/internal/products"
+	"github.com/opsway-io/backend/internal/team"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -161,4 +164,61 @@ func TestWebhooksFailWhenProductNotDeployed(t *testing.T) {
 	h := &Handlers{ApiKeyService: &fakeKeys{keys: map[string]*entities.APIKey{"opsway_ingest": {TeamID: 7}}}, Products: products.NewRegistry(nil, "")}
 	assert.Equal(t, http.StatusServiceUnavailable, call(h.PostGenericInboundWebhook, "/", `{"title":"x"}`, map[string]string{"Authorization": "Bearer opsway_ingest"}).Code)
 	assert.Equal(t, http.StatusServiceUnavailable, call(h.PostAgentWebhook("sentry"), "/", `{}`, nil).Code)
+}
+
+type fakeEmailSender struct {
+	mu   sync.Mutex
+	sent []string
+	done chan struct{}
+}
+
+func (f *fakeEmailSender) Send(_ context.Context, _ string, to string, _ templates.Template) error {
+	f.mu.Lock()
+	f.sent = append(f.sent, to)
+	f.mu.Unlock()
+	select {
+	case f.done <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+type fakeTeamService struct {
+	team.Service
+	users []team.TeamUser
+}
+
+func (f *fakeTeamService) GetUsersByID(_ context.Context, _ uint, _ *int, _ *int, _ *string, _ *entities.TeamRole) (*[]team.TeamUser, error) {
+	return &f.users, nil
+}
+
+func TestPrometheusCriticalAlertEmailsAdminsOnly(t *testing.T) {
+	var got []captured
+	mailer := &fakeEmailSender{done: make(chan struct{}, 4)}
+	h := newHandlers(upstream(t, &got).URL, "")
+	h.EmailSender = mailer
+	h.TeamService = &fakeTeamService{users: []team.TeamUser{
+		{User: entities.User{Name: "Owner", Email: "owner@opsway.eu"}, Role: entities.TeamRoleOwner},
+		{User: entities.User{Name: "Member", Email: "member@opsway.eu"}, Role: entities.TeamRoleMember},
+	}}
+	auth := map[string]string{"Authorization": "Bearer opsway_ingest"}
+
+	// Warning & resolved alerts must not send critical email
+	require.Equal(t, http.StatusOK, call(h.PostPrometheusWebhook, "/webhooks/prometheus/7",
+		`{"status":"firing","alerts":[{"status":"firing","labels":{"alertname":"Warn","severity":"warning"}}]}`, auth).Code)
+	require.Equal(t, http.StatusOK, call(h.PostPrometheusWebhook, "/webhooks/prometheus/7",
+		`{"status":"resolved","alerts":[{"status":"resolved","labels":{"alertname":"DiskFull","severity":"critical"}}]}`, auth).Code)
+
+	// Critical firing alert must email Owner (not Member)
+	require.Equal(t, http.StatusOK, call(h.PostPrometheusWebhook, "/webhooks/prometheus/7",
+		`{"status":"firing","alerts":[{"status":"firing","labels":{"alertname":"OpswayRustFSDown","severity":"critical","namespace":"rustfs"},"annotations":{"summary":"RustFS down"}}]}`, auth).Code)
+
+	select {
+	case <-mailer.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for critical alert email")
+	}
+	mailer.mu.Lock()
+	defer mailer.mu.Unlock()
+	assert.Equal(t, []string{"owner@opsway.eu"}, mailer.sent)
 }

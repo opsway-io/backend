@@ -759,7 +759,13 @@ func (s *ServiceImpl) GetEntitlements(ctx context.Context, teamID uint) ([]entit
 		}
 	}
 
-	return entitlements, nil
+	out := make([]entities.TeamEntitlement, 0, len(entitlements))
+	for _, ent := range entitlements {
+		if entities.IsBillableProduct(ent.Product) {
+			out = append(out, ent)
+		}
+	}
+	return out, nil
 }
 
 func (s *ServiceImpl) GetEntitlement(ctx context.Context, teamID uint, prod entities.ProductSlug) (*entities.TeamEntitlement, error) {

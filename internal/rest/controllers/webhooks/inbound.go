@@ -1,12 +1,16 @@
 package webhooks
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/labstack/echo/v4"
+	"github.com/opsway-io/backend/internal/entities"
+	"github.com/opsway-io/backend/internal/notification/email/templates"
 )
 
 type PrometheusAlert struct {
@@ -57,10 +61,11 @@ func (h *Handlers) PostPrometheusWebhook(c echo.Context) error {
 		if strings.EqualFold(a.Status, "resolved") || strings.EqualFold(payload.Status, "resolved") {
 			status = "resolved"
 		}
+		sev := severityFromLabel(a.Labels["severity"])
 		if err := h.forwardAlert(c.Request().Context(), teamID, alert{
 			Title:         "Prometheus: " + name,
 			Summary:       formatPrometheusIncidentDescription(a, payload.Status),
-			Severity:      severityFromLabel(a.Labels["severity"]),
+			Severity:      sev,
 			SourceProduct: "prometheus",
 			SourceRef:     sourceRef("prometheus", name+"/"+a.Labels["instance"]),
 			ServiceName:   firstLabel(a.Labels, "service", "job", "app"),
@@ -68,8 +73,44 @@ func (h *Handlers) PostPrometheusWebhook(c echo.Context) error {
 		}); err != nil {
 			return err
 		}
+		if status == "" && sev == "SEV1" {
+			h.notifyCriticalAlert(teamID, firstLabel(a.Labels, "namespace", "service", "job", "instance"), "Prometheus: "+name+" — "+a.Annotations["summary"])
+		}
 	}
 	return c.String(http.StatusOK, "ok")
+}
+
+// notifyCriticalAlert emails team owners/admins asynchronously when a critical
+// Prometheus alert fires so urgent outages page humans immediately.
+func (h *Handlers) notifyCriticalAlert(teamID uint, target, title string) {
+	if h.EmailSender == nil || h.TeamService == nil {
+		return
+	}
+	if strings.TrimSpace(target) == "" {
+		target = "opsway-cluster"
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		users, err := h.TeamService.GetUsersByID(ctx, teamID, nil, nil, nil, nil)
+		if err != nil || users == nil {
+			return
+		}
+		for _, tu := range *users {
+			if tu.Role != entities.TeamRoleOwner && tu.Role != entities.TeamRoleAdmin {
+				continue
+			}
+			if strings.TrimSpace(tu.User.Email) == "" {
+				continue
+			}
+			_ = h.EmailSender.Send(ctx, tu.User.Name, tu.User.Email, &templates.IncidentAlertTemplate{
+				Name:          tu.User.Name,
+				MonitorName:   target,
+				IncidentTitle: title,
+				DashboardURL:  "https://monitoring.opsway.eu/incidents",
+			})
+		}
+	}()
 }
 
 func (h *Handlers) PostCloudWatchWebhook(c echo.Context) error {

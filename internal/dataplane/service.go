@@ -356,12 +356,7 @@ func (s *serviceImpl) Delete(ctx context.Context, teamID uint, product entities.
 }
 
 func (s *serviceImpl) DeleteAllForTeam(ctx context.Context, teamID uint) error {
-	for _, p := range []entities.ProductSlug{
-		entities.ProductMonitoring,
-		entities.ProductLogSearch,
-		entities.ProductPantomath,
-		entities.ProductManagedAgent,
-	} {
+	for _, p := range entities.SupportedDataPlaneProducts() {
 		s.broker.Disconnect(teamID, p)
 	}
 	if s.db == nil {

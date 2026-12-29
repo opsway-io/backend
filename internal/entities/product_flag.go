@@ -42,11 +42,8 @@ func AllProducts() []ProductSlug {
 		ProductPantomath,
 		ProductTraces,
 		ProductIncidents,
-		ProductRunbooks,
 		ProductChanges,
 		ProductClusters,
-		ProductLLM,
-		ProductFinOps,
 		ProductSecurity,
 		ProductBaaS,
 	}
@@ -61,7 +58,7 @@ func IsValidProduct(p ProductSlug) bool {
 	return false
 }
 
-// IsBillableProduct returns true for the 4 standalone Opsway products plus the
+// IsBillableProduct returns true for all canonical Opsway products plus the
 // workspace-level Enterprise Platform add-on ("platform").
 func IsBillableProduct(p ProductSlug) bool {
 	return IsValidProduct(p) || p == ProductPlatform
