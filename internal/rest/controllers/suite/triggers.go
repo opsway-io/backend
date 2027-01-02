@@ -32,10 +32,6 @@ func hasIngestOrAdminScope(scopes []string) bool {
 	return false
 }
 
-func (h *Handlers) checkInternalAuth(c echo.Context) bool {
-	return h.requireInternalControlAuth(c)
-}
-
 func (h *Handlers) agentsHTTPClient() *http.Client {
 	if h.httpClient != nil {
 		return h.httpClient
@@ -126,7 +122,7 @@ func (h *Handlers) PostTeamAgentEventWithApiKeyOrSession(sessionHandler echo.Han
 
 // GetInternalAgentTriggers serves the log-search evaluator's trigger rules.
 func (h *Handlers) GetInternalAgentTriggers(c echo.Context) error {
-	if !h.checkInternalAuth(c) {
+	if !h.requireInternalControlAuth(c) {
 		return echo.ErrUnauthorized
 	}
 	return h.forwardToAgents(c, "/v1/internal/triggers", 0, 0)
@@ -135,7 +131,7 @@ func (h *Handlers) GetInternalAgentTriggers(c echo.Context) error {
 // PostInternalAgentEvent accepts product events (log-search, monitoring)
 // that may start an investigation.
 func (h *Handlers) PostInternalAgentEvent(c echo.Context) error {
-	if !h.checkInternalAuth(c) {
+	if !h.requireInternalControlAuth(c) {
 		return echo.ErrUnauthorized
 	}
 	return h.forwardToAgents(c, "/v1/internal/events", 0, 0)
